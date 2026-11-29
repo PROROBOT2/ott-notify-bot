@@ -157,7 +157,8 @@
         "0-1-6z51100800",
         "0-1-6z51100799",
         "0-1-6z51098210",
-        "0-1-6z51114392"
+        "0-1-6z51114392",
+        "0-1-6z51114393"
       ]
     },
     "0-6-4z5853175": {
@@ -1206,10 +1207,6 @@
         "bbhin-day-80-har-chaal-pe-bawaal"
       ],
       [
-        1271702379,
-        "bbhin-day-79-clashes-violation-and-nominations"
-      ],
-      [
         1271702378,
         "bbhin-day-78-get-set-for-the-bb20-show"
       ],
@@ -1952,16 +1949,16 @@
     ],
     "1271650854": [
       [
-        1641042826,
-        "saumya-s-concerns-over-jeet"
-      ],
-      [
         1641042721,
-        "neeta-scolds-jeet"
+        "neeta-rebukes-jeet"
       ],
       [
         1641042529,
         "will-saumya-get-over-her-dilemma"
+      ],
+      [
+        1641042381,
+        "saumya-puts-marriage-on-hold"
       ],
       [
         1641042284,
@@ -5816,6 +5813,10 @@
       [
         1000902230,
         "anupama-disbelieves-anuj"
+      ],
+      [
+        1000902177,
+        "anuj-anupama-are-reunited"
       ],
       [
         1000902159,
@@ -11084,14 +11085,6 @@
         "vivaan-stands-by-aradhya"
       ],
       [
-        1641042490,
-        "sudha-secures-malti-s-release"
-      ],
-      [
-        1641042365,
-        "will-rakshit-foil-lalit-s-plan"
-      ],
-      [
         1641042275,
         "rakshit-grows-suspicious-of-lalit"
       ],
@@ -11238,6 +11231,10 @@
       [
         1641038336,
         "rakshit-s-playful-revenge"
+      ],
+      [
+        1641038194,
+        "aparajita-hides-her-tailoring-work"
       ],
       [
         1641038096,
@@ -11853,6 +11850,10 @@
       ]
     ],
     "1271463159": [
+      [
+        1641042697,
+        "heer-searches-for-nawab"
+      ],
       [
         1641042471,
         "heer-battles-for-her-life"
@@ -13308,6 +13309,14 @@
         "the-grand-premiere-begins"
       ],
       [
+        1271724232,
+        "the-ultimate-bluffing-challenge"
+      ],
+      [
+        1271724228,
+        "patis-vs-patnis-who-will-win"
+      ],
+      [
         1271723744,
         "jodiyon-ka-connection"
       ],
@@ -13474,6 +13483,10 @@
     ],
     "1260161865": [],
     "1271522330": [
+      [
+        1641042631,
+        "dhruv-opens-up-to-aarambhi"
+      ],
       [
         1641042515,
         "sunil-cuts-ties-with-dhruv"
@@ -14551,6 +14564,14 @@
       [
         1641042730,
         "surinder-announces-mannat-as-the-owner"
+      ],
+      [
+        1641042552,
+        "sarika-reveals-her-decision"
+      ],
+      [
+        1641042455,
+        "jolly-s-desperate-move"
       ],
       [
         1641042333,
@@ -16895,8 +16916,8 @@
         "kabir-confronts-angad"
       ],
       [
-        1641042408,
-        "aditya-stands-up-for-saanvi"
+        1641042497,
+        "kabir-s-shocking-discovery"
       ],
       [
         1641042264,
@@ -17153,10 +17174,6 @@
     ],
     "1271719301": [
       [
-        1271727109,
-        "day-31-hearts-on-the-line"
-      ],
-      [
         1271727108,
         "day-30-red-flags-enter"
       ],
@@ -17277,40 +17294,56 @@
         "day-1-the-rizz-begins"
       ]
     ],
-    "_ts": 1795925913.703171
+    "_ts": 0
   },
   "yt_sent": {
     "Mr Indian Hacker": [
       "pcN6JeK5AXE",
-      "Y2hWmGXrIDI"
+      "Y2hWmGXrIDI",
+      "kcaRYtrCIXA",
+      "YiOZKZ6uSWc"
     ],
     "Crazy XYZ": [
       "N2_hOrr5haU",
-      "v6ueZ6h9fn4"
+      "v6ueZ6h9fn4",
+      "PnjdHNrdLTA",
+      "UdXGLBFUJVM"
     ],
     "The Experiment TV": [
       "dWWD9Uc1IDM",
-      "b5Z4LXJMMqE"
+      "b5Z4LXJMMqE",
+      "iTbKW-dgMuQ",
+      "u7yy7GUMDvc"
     ],
     "Experiment King": [
       "etEo1LLXVHM",
-      "cgnndiqFLig"
+      "cgnndiqFLig",
+      "IyZsjm9pc_o",
+      "yQLxts2p5Jw"
     ],
     "Amit XYZ": [
       "DtzrATTBfWs",
-      "xHMbpGzfMlw"
+      "xHMbpGzfMlw",
+      "2G-E7IFjIQo",
+      "4RVktFB5Eqo"
     ],
     "MR. INDIAN HACKER Vlogs": [
       "EGIGIdelgEU",
-      "YMQdYWLdK8o"
+      "YMQdYWLdK8o",
+      "7DyixtvAXkQ",
+      "CJtRKiUfgn8"
     ],
     "Nishu Tiwari": [
       "khauNZDrdEU",
-      "hA-BLeI6ABk"
+      "hA-BLeI6ABk",
+      "qmzf0sn23Uw",
+      "DRlyFME-S00"
     ],
     "Techno Gamerz": [
       "vmUzrN1S4aY",
-      "TlQNohBQBnU"
+      "TlQNohBQBnU",
+      "LKbrJuH919I",
+      "Dz0naoD1QWo"
     ]
   },
   "yt_channel_ids": {},
@@ -17333,16 +17366,16 @@
       "bcast": 1778855400
     },
     "Tuu Juliet Jatt Di": {
-      "ep_id": 1641042471,
-      "bcast": 1795699800
+      "ep_id": 1641042697,
+      "bcast": 1795786200
     },
     "Dhamaal with Pati Patni aur Panga": {
       "ep_id": 1641006092,
       "bcast": 1754236800
     },
     "Dr. Aarambhi": {
-      "ep_id": 1641042515,
-      "bcast": 1795703400
+      "ep_id": 1641042631,
+      "bcast": 1795789800
     },
     "Mannat Har Khushi Paane Ki": {
       "ep_id": 1971315128,
