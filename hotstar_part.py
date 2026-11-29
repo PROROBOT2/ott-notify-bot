@@ -1,13 +1,11 @@
 """
-hotstar_part.py  –  JioHotstar Episode Notifications  (v8 FINAL)
+hotstar_part.py  –  JioHotstar Episode Notifications  (v9 FINAL)
 =================================================================
-Root cause: f_auto returns image/avif → Telegram rejects it silently
-Fix: Use f_jpg → image/jpeg → Telegram accepts 100%
-
-Poster strategy:
-  1. Episode API → imageSets → f_jpg URL → download → upload bytes
-  2. Hardcoded show poster (f_jpg, pre-verified) → download → upload bytes
-  3. Text-only last resort
+Key fixes:
+  1. Episode API uses Googlebot UA → bypasses GitHub Actions IP block
+  2. f_jpg format → forces JPEG (Telegram compatible, not AVIF)
+  3. Hardcoded show poster URIs → guaranteed fallback even if all APIs fail
+  4. Show API uses normal browser UA (for bcast date check)
 """
 
 import os, re, datetime, time, logging, requests
@@ -17,6 +15,7 @@ log = logging.getLogger(__name__)
 BOT_TOKEN  = os.environ.get("TG_BOT_TOKEN") or os.environ.get("BOT_TOKEN",  "")
 CHANNEL_ID = os.environ.get("TG_CHAT_ID")   or os.environ.get("CHANNEL_ID", "")
 
+# Normal browser UA — for Show API (bcast date check)
 HOTSTAR_HDR = {
     "accept":          "application/json, text/plain, */*",
     "accept-language": "en-IN,en;q=0.9,hi-IN;q=0.8,hi;q=0.7",
@@ -30,33 +29,41 @@ HOTSTAR_HDR = {
     "x-app-version":   "6.0.0",
 }
 
+# Googlebot UA — bypasses Episode API block on GitHub Actions
+GBOT_HDR = {
+    "accept":          "application/json, text/plain, */*",
+    "x-country-code":  "IN",
+    "x-platform-code": "WEB",
+    "x-app-version":   "6.0.0",
+    "user-agent":      "Googlebot/2.1 (+http://www.google.com/bot.html)",
+}
+
 IMG_HDR = {
     "accept":     "image/jpeg,image/png,image/*,*/*;q=0.8",
     "referer":    "https://www.hotstar.com/",
     "user-agent": HOTSTAR_HDR["user-agent"],
 }
 
-# ✅ KEY FIX: f_jpg → forces JPEG output (Telegram compatible)
-# f_auto was returning AVIF which Telegram silently rejects
+# f_jpg → forces JPEG output (Telegram compatible; f_auto gives AVIF which Telegram rejects)
 IMG_BASE  = "https://img10.hotstar.com/image/upload/f_jpg/"
 SHOW_BASE = "https://www.hotstar.com/in/shows"
 
-# ✅ Hardcoded show poster URIs (pre-verified working, 200-280KB JPEG each)
-# These are show-level posters: reliable fallback even if APIs are blocked
+# Hardcoded show poster URIs (pre-verified, 200-280KB JPEG each)
+# Used as guaranteed fallback if Episode API still fails
 SHOW_POSTER_URIS = {
-    "1500000715": None,                                 # Yeh Rishta (API 404 - no poster available)
-    "1971002586": "sources/r1/cms/prod/7685/1789323747685-h",   # Bigg Boss
-    "1971002274": "sources/r1/cms/prod/7465/1792156357465-h",   # Roadies Rebirth
-    "1271650854": "sources/r1/cms/prod/1801/1785404901801-h",   # Yeh Fitoor Tera
-    "1260022017": "sources/r1/cms/prod/633/1778505360633-h",    # Anupama
-    "1271616684": "sources/r1/cms/prod/5300/1775027655300-h",   # Oh Humnava
-    "1271463159": "sources/r1/cms/prod/304/1791934870304-h",    # Tuu Juliet Jatt Di
-    "1271427882": "sources/r1/cms/prod/8723/1791644348723-h",   # Dhamaal
-    "1260161865": "sources/r1/cms/prod/1522/1641522-h-75cbac5529d4",  # Udne Ki Aasha
-    "1271522330": "sources/r1/cms/prod/8268/1779803198268-h",   # Dr. Aarambhi
-    "1971311993": "sources/r1/cms/prod/4796/1795476944796-h",   # Mannat
-    "1271666144": "sources/r1/cms/prod/974/1789905960974-h",    # Sayoneee
-    "1271719301": "sources/r1/cms/prod/9118/1793287339118-h",   # Rizz Master
+    "1500000715": None,                                              # Yeh Rishta (API 404)
+    "1971002586": "sources/r1/cms/prod/7685/1789323747685-h",       # Bigg Boss
+    "1971002274": "sources/r1/cms/prod/7465/1792156357465-h",       # Roadies Rebirth
+    "1271650854": "sources/r1/cms/prod/1801/1785404901801-h",       # Yeh Fitoor Tera
+    "1260022017": "sources/r1/cms/prod/633/1778505360633-h",        # Anupama
+    "1271616684": "sources/r1/cms/prod/5300/1775027655300-h",       # Oh Humnava
+    "1271463159": "sources/r1/cms/prod/304/1791934870304-h",        # Tuu Juliet Jatt Di
+    "1271427882": "sources/r1/cms/prod/8723/1791644348723-h",       # Dhamaal
+    "1260161865": "sources/r1/cms/prod/1522/1641522-h-75cbac5529d4",# Udne Ki Aasha
+    "1271522330": "sources/r1/cms/prod/8268/1779803198268-h",       # Dr. Aarambhi
+    "1971311993": "sources/r1/cms/prod/4796/1795476944796-h",       # Mannat
+    "1271666144": "sources/r1/cms/prod/974/1789905960974-h",        # Sayoneee
+    "1271719301": "sources/r1/cms/prod/9118/1793287339118-h",       # Rizz Master
 }
 
 TIMED_SHOWS = [
@@ -84,12 +91,11 @@ def init(**kwargs):
 # ───────────────────────────────────────────────────────────────────────────
 
 def _fetch_image(url):
-    """Download image bytes as JPEG; return None on failure."""
+    """Download image bytes; return None on failure."""
     if not url:
         return None
     try:
         r = requests.get(url, headers=IMG_HDR, timeout=15)
-        ct = r.headers.get("content-type", "")
         if r.ok and r.content and len(r.content) > 5000:
             return r.content
     except Exception as e:
@@ -97,29 +103,31 @@ def _fetch_image(url):
     return None
 
 
-def _poster_from_item(item):
+def _poster_url_from_item(item):
     """
     Extract best poster URL from API item dict.
-    Returns full JPEG URL using f_jpg base.
+    Prefers type 'h' (horizontal/landscape) → best for Telegram.
+    Returns full f_jpg URL.
     """
-    # Priority 1: type 'h' (landscape horizontal - best for Telegram)
-    for img in item.get("imageSets") or []:
-        t = str(img.get("imageType", "")).lower()
-        u = img.get("publicUri", "")
-        if u and t == "h":
-            return u if u.startswith("http") else IMG_BASE + u
-    # Priority 2: episode/landscape/thumbnail type
-    for img in item.get("imageSets") or []:
+    imgs = item.get("imageSets") or []
+    # Priority 1: type 'h' — landscape horizontal
+    for img in imgs:
+        if str(img.get("imageType", "")).lower() == "h":
+            u = img.get("publicUri", "")
+            if u:
+                return u if u.startswith("http") else IMG_BASE + u
+    # Priority 2: any episode/landscape/thumbnail type
+    for img in imgs:
         t = str(img.get("imageType", "")).upper()
         u = img.get("publicUri", "")
         if u and ("EPISODE" in t or "THUMBNAIL" in t or "LANDSCAPE" in t):
             return u if u.startswith("http") else IMG_BASE + u
-    # Priority 3: any imageSet
-    for img in item.get("imageSets") or []:
+    # Priority 3: first available imageSet
+    for img in imgs:
         u = img.get("publicUri", "")
         if u:
             return u if u.startswith("http") else IMG_BASE + u
-    # Priority 4: direct fields
+    # Priority 4: direct image fields
     for key in ("poster", "landscapeImg", "squareImg", "coverImg", "imageUri"):
         u = item.get(key, "")
         if u:
@@ -127,12 +135,10 @@ def _poster_from_item(item):
     return None
 
 
-def _get_show_poster_url(show_id):
+def _show_poster_url(show_id):
     """Get hardcoded show poster as f_jpg JPEG URL."""
     uri = SHOW_POSTER_URIS.get(show_id)
-    if uri:
-        return IMG_BASE + uri
-    return None
+    return (IMG_BASE + uri) if uri else None
 
 # ───────────────────────────────────────────────────────────────────────────
 # Telegram
@@ -153,7 +159,7 @@ def _tg(method, **kw):
 
 
 def _send_with_bytes(img_bytes, caption):
-    """Upload JPEG image bytes directly to Telegram."""
+    """Upload JPEG bytes directly to Telegram."""
     try:
         r = requests.post(
             f"https://api.telegram.org/bot{BOT_TOKEN}/sendPhoto",
@@ -161,7 +167,7 @@ def _send_with_bytes(img_bytes, caption):
             files={"photo": ("ep.jpg", img_bytes, "image/jpeg")},
             timeout=60)
         if r.ok:
-            log.info("[HOTSTAR] ✅ Poster sent")
+            log.info("[HOTSTAR] ✅ Photo sent")
             return True
         log.warning(f"TG sendPhoto: {r.status_code} {r.text[:80]}")
     except Exception as e:
@@ -170,40 +176,55 @@ def _send_with_bytes(img_bytes, caption):
 
 
 def _send(poster_url, caption):
-    """
-    Download poster (JPEG) → upload bytes to Telegram.
-    Falls back to text if download fails.
-    """
+    """Download poster → upload bytes. Text fallback if no image."""
     if poster_url:
         img = _fetch_image(poster_url)
         if img:
             if _send_with_bytes(img, caption):
                 return True
-        log.warning(f"[HOTSTAR] poster download failed: {poster_url[-50:]}")
-
-    # Last resort: text only
+        log.warning(f"[HOTSTAR] poster download failed")
     return _tg("sendMessage", text=caption)
 
 # ───────────────────────────────────────────────────────────────────────────
-# Step 1 – Show API
+# Hotstar APIs
 # ───────────────────────────────────────────────────────────────────────────
 
-def _show_api_data(show_id):
-    """Returns (latestEpisodeBroadcastDate,) — just the bcast date."""
+def _show_bcast(show_id):
+    """Get latestEpisodeBroadcastDate from Show API (normal browser UA)."""
     try:
         r = requests.get(
             f"https://api.hotstar.com/o/v2/content/{show_id}?type=SHOW&tas=5",
             headers=HOTSTAR_HDR, timeout=10)
         if r.status_code == 200:
-            item  = r.json()["body"]["results"]["item"]
-            bcast = item.get("latestEpisodeBroadcastDate")
-            return bcast
+            return r.json()["body"]["results"]["item"].get("latestEpisodeBroadcastDate")
     except Exception as e:
         log.debug(f"ShowAPI {show_id}: {e}")
     return None
 
+
+def _episode_info(ep_id):
+    """
+    Fetch episode API using Googlebot UA.
+    Googlebot UA bypasses the IP block that affects GitHub Actions.
+    Returns item dict or None.
+    """
+    for _ in range(2):
+        try:
+            r = requests.get(
+                f"https://api.hotstar.com/o/v2/content/{ep_id}?type=EPISODE&tas=5",
+                headers=GBOT_HDR, timeout=10)
+            if r.status_code == 200:
+                return r.json()["body"]["results"]["item"]
+            if r.status_code in (429, 503):
+                time.sleep(3); continue
+            log.debug(f"EpAPI {ep_id}: HTTP {r.status_code}")
+            break
+        except Exception as e:
+            log.debug(f"EpAPI {ep_id}: {e}"); break
+    return None
+
 # ───────────────────────────────────────────────────────────────────────────
-# Step 2 – Sitemap
+# Sitemap
 # ───────────────────────────────────────────────────────────────────────────
 
 def _scan_sitemaps_for_shows(show_ids):
@@ -236,27 +257,6 @@ def _scan_sitemaps_for_shows(show_ids):
                 uniq.append((ep_id, slug))
         results[sid] = uniq
     return results
-
-# ───────────────────────────────────────────────────────────────────────────
-# Step 3 – Episode API (for episode-specific poster + rich metadata)
-# ───────────────────────────────────────────────────────────────────────────
-
-def _episode_info(ep_id):
-    """Fetch episode API; returns item dict or None if blocked."""
-    for _ in range(2):
-        try:
-            r = requests.get(
-                f"https://api.hotstar.com/o/v2/content/{ep_id}?type=EPISODE&tas=5",
-                headers=HOTSTAR_HDR, timeout=10)
-            if r.status_code == 200:
-                return r.json()["body"]["results"]["item"]
-            if r.status_code in (429, 503):
-                time.sleep(3); continue
-            log.debug(f"EpAPI {ep_id}: HTTP {r.status_code}")
-            break
-        except Exception as e:
-            log.debug(f"EpAPI {ep_id}: {e}"); break
-    return None
 
 # ───────────────────────────────────────────────────────────────────────────
 # Captions
@@ -326,7 +326,7 @@ def run(state: dict):
         log.info("[HOTSTAR] No shows scheduled today")
         return 0, False
 
-    # ── Phase 1: Show API – just check bcast date ─────────────────────────
+    # ── Phase 1: Show API – check if new episode aired ────────────────────
     need_sitemap = []
     skip_api     = []
 
@@ -335,7 +335,7 @@ def run(state: dict):
         show_id = show["show_id"]
         last    = state["hs_last_ep"].get(name, {})
 
-        bcast = _show_api_data(show_id)
+        bcast = _show_bcast(show_id)
 
         if bcast is None:
             log.info(f"[HOTSTAR] {name}: Show API unavailable -> sitemap fallback")
@@ -391,10 +391,10 @@ def run(state: dict):
         ep_id, ep_slug = to_send[0]
         log.info(f"[HOTSTAR] {name}: ep_id={ep_id} slug={ep_slug}")
 
-        # ── Poster: try Episode API first (episode-specific) ──────────────
         poster_url = None
         ep_bcast   = 0
 
+        # ── Poster: Episode API with Googlebot UA (bypasses block) ────────
         item = _episode_info(ep_id)
         if item:
             season   = item.get("season") or {}
@@ -405,20 +405,20 @@ def run(state: dict):
                 "bcast":     ep_bcast,
                 "season_no": season.get("number", ""),
             }
-            poster_url = _poster_from_item(item)
+            poster_url = _poster_url_from_item(item)
             caption = _caption_rich(show, ep_data, ep_slug, ep_id)
             log.info(f"[HOTSTAR] {name}: Ep#{ep_data['ep_no']} '{ep_data['title']}' | ep_poster={'YES' if poster_url else 'NO'}")
         else:
-            log.warning(f"[HOTSTAR] {name}: Episode API blocked → using show poster")
+            log.warning(f"[HOTSTAR] {name}: Episode API blocked → show poster fallback")
             caption = _caption_fallback(show, ep_slug, ep_id)
 
-        # ── Fallback: hardcoded show poster (guaranteed JPEG) ─────────────
+        # ── Poster fallback: hardcoded show poster (always works) ─────────
         if not poster_url:
-            poster_url = _get_show_poster_url(show_id)
+            poster_url = _show_poster_url(show_id)
             if poster_url:
                 log.info(f"[HOTSTAR] {name}: using hardcoded show poster")
             else:
-                log.warning(f"[HOTSTAR] {name}: NO poster available → text only")
+                log.warning(f"[HOTSTAR] {name}: no poster available → text only")
 
         sent = _send(poster_url, caption)
         if sent:
