@@ -1,21 +1,38 @@
 """
-hotstar_part.py  –  JioHotstar Episode Notifications  (v9 FINAL)
-=================================================================
-Key fixes:
-  1. Episode API uses Googlebot UA → bypasses GitHub Actions IP block
-  2. f_jpg format → forces JPEG (Telegram compatible, not AVIF)
-  3. Hardcoded show poster URIs → guaranteed fallback even if all APIs fail
-  4. Show API uses normal browser UA (for bcast date check)
+hotstar_part.py  –  JioHotstar Episode Notifications  (v10 FINAL)
+==================================================================
+Fixes in v10:
+  1. Primary source = Show SSR Page (__NEXT_DATA__) via Googlebot UA:
+     - Instant detection as soon as episode drops (6 AM IST, zero sitemap lag)
+     - Direct episode-specific thumbnail (poster.src), title, season, ep_no, date
+  2. Targeted Sitemap + Watch Page JSON-LD/og:image fallback:
+     - Automatically triggers only for shows whose SSR page sorts asc (e.g. Rizz Master)
+     - Extracts exact metadata + episode thumbnail from Watch Page HTML
+     - Caps hs_cache to max 10 items per fallback show (prevents state.json bloat)
+  3. Fixed broken show IDs & slugs:
+     - Yeh Rishta Kya Kehlata Hai: 586 (was broken 1500000715)
+     - Udne Ki Aasha: 1271270408 (was football clip 1260161865)
+     - Oh Humnava slug corrected
+  4. Fixed stale / old episode spam & Bigg Boss ID bug:
+     - Never compares ep_id > last_ep across seasons (uses sent_ids + date)
+     - Rejects any episode older than 1 day (never sends 15 May / 2 Feb / stale episodes)
+  5. Image format fix:
+     - Always uses /f_jpg/ (Telegram rejects AVIF from /f_auto/)
+     - Downloads JPEG bytes and uploads directly to Telegram
 """
 
-import os, re, datetime, time, logging, requests
-
-log = logging.getLogger(__name__)
+import os
+import re
+import json
+import time
+import datetime
+import requests
 
 BOT_TOKEN  = os.environ.get("TG_BOT_TOKEN") or os.environ.get("BOT_TOKEN",  "")
 CHANNEL_ID = os.environ.get("TG_CHAT_ID")   or os.environ.get("CHANNEL_ID", "")
 
-# Normal browser UA — for Show API (bcast date check)
+IST = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+
 HOTSTAR_HDR = {
     "accept":          "application/json, text/plain, */*",
     "accept-language": "en-IN,en;q=0.9,hi-IN;q=0.8,hi;q=0.7",
@@ -29,13 +46,17 @@ HOTSTAR_HDR = {
     "x-app-version":   "6.0.0",
 }
 
-# Googlebot UA — bypasses Episode API block on GitHub Actions
-GBOT_HDR = {
+GBOT_API_HDR = {
     "accept":          "application/json, text/plain, */*",
     "x-country-code":  "IN",
     "x-platform-code": "WEB",
     "x-app-version":   "6.0.0",
     "user-agent":      "Googlebot/2.1 (+http://www.google.com/bot.html)",
+}
+
+GBOT_PAGE_HDR = {
+    "User-Agent":      "Googlebot/2.1 (+http://www.google.com/bot.html)",
+    "Accept-Language": "en-IN,en;q=0.9",
 }
 
 IMG_HDR = {
@@ -44,54 +65,82 @@ IMG_HDR = {
     "user-agent": HOTSTAR_HDR["user-agent"],
 }
 
-# f_jpg → forces JPEG output (Telegram compatible; f_auto gives AVIF which Telegram rejects)
 IMG_BASE  = "https://img10.hotstar.com/image/upload/f_jpg/"
 SHOW_BASE = "https://www.hotstar.com/in/shows"
 
-# Hardcoded show poster URIs (pre-verified, 200-280KB JPEG each)
-# Used as guaranteed fallback if Episode API still fails
-SHOW_POSTER_URIS = {
-    "1500000715": None,                                              # Yeh Rishta (API 404)
-    "1971002586": "sources/r1/cms/prod/7685/1789323747685-h",       # Bigg Boss
-    "1971002274": "sources/r1/cms/prod/7465/1792156357465-h",       # Roadies Rebirth
-    "1271650854": "sources/r1/cms/prod/1801/1785404901801-h",       # Yeh Fitoor Tera
-    "1260022017": "sources/r1/cms/prod/633/1778505360633-h",        # Anupama
-    "1271616684": "sources/r1/cms/prod/5300/1775027655300-h",       # Oh Humnava
-    "1271463159": "sources/r1/cms/prod/304/1791934870304-h",        # Tuu Juliet Jatt Di
-    "1271427882": "sources/r1/cms/prod/8723/1791644348723-h",       # Dhamaal
-    "1260161865": "sources/r1/cms/prod/1522/1641522-h-75cbac5529d4",# Udne Ki Aasha
-    "1271522330": "sources/r1/cms/prod/8268/1779803198268-h",       # Dr. Aarambhi
-    "1971311993": "sources/r1/cms/prod/4796/1795476944796-h",       # Mannat
-    "1271666144": "sources/r1/cms/prod/974/1789905960974-h",        # Sayoneee
-    "1271719301": "sources/r1/cms/prod/9118/1793287339118-h",       # Rizz Master
-}
+# Only send episodes from today or yesterday IST (never send old May/Feb/stale eps)
+MAX_AGE_DAYS = 1
 
 TIMED_SHOWS = [
-    {"name": "Yeh Rishta Kya Kehlata Hai",      "show_id": "1500000715", "slug": "yeh-rishta-kya-kehlata-hai",         "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
+    {"name": "Yeh Rishta Kya Kehlata Hai",      "show_id": "586",        "slug": "yeh-rishta-kya-kehlata-hai",         "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
     {"name": "Bigg Boss",                         "show_id": "1971002586", "slug": "bigg-boss",                          "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
     {"name": "Roadies Rebirth",                   "show_id": "1971002274", "slug": "roadies-rebirth",                    "lang": "Hindi", "days": [4,5]},
-    {"name": "Yeh Fitoor Tera",                   "show_id": "1271650854", "slug": "yeh-fitoor-tera",                   "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
+    {"name": "Yeh Fitoor Tera",                   "show_id": "1271650854", "slug": "yeh-fitoor-tera",                    "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
     {"name": "Anupama",                           "show_id": "1260022017", "slug": "anupama",                            "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
-    {"name": "Oh Humnava Tum Dena Saath Mera",    "show_id": "1271616684", "slug": "oh-humanava-tum-dena-sath-mera",    "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
-    {"name": "Tuu Juliet Jatt Di",                "show_id": "1271463159", "slug": "tuu-juliet-jatt-di",                "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
-    {"name": "Dhamaal with Pati Patni aur Panga", "show_id": "1271427882", "slug": "dhamaal-with-pati-patni-aur-panga", "lang": "Hindi", "days": [5,6]},
-    {"name": "Udne Ki Aasha",                     "show_id": "1260161865", "slug": "udne-ki-aasha",                     "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
-    {"name": "Dr. Aarambhi",                      "show_id": "1271522330", "slug": "dr-aarambhi",                       "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
-    {"name": "Mannat Har Khushi Paane Ki",        "show_id": "1971311993", "slug": "mannat-har-khushi-paane-ki",        "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
-    {"name": "Sayoneee",                          "show_id": "1271666144", "slug": "sayoneee",                          "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
-    {"name": "Rizz Master",                       "show_id": "1271719301", "slug": "rizz-master",                       "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
+    {"name": "Oh Humnava Tum Dena Saath Mera",    "show_id": "1271616684", "slug": "oh-humnava-tum-dena-saath-mera",     "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
+    {"name": "Tuu Juliet Jatt Di",                "show_id": "1271463159", "slug": "tuu-juliet-jatt-di",                 "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
+    {"name": "Dhamaal with Pati Patni aur Panga", "show_id": "1271427882", "slug": "dhamaal-with-pati-patni-aur-panga",  "lang": "Hindi", "days": [5,6]},
+    {"name": "Udne Ki Aasha",                     "show_id": "1271270408", "slug": "udne-ki-aasha",                      "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
+    {"name": "Dr. Aarambhi",                      "show_id": "1271522330", "slug": "dr-aarambhi",                        "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
+    {"name": "Mannat Har Khushi Paane Ki",        "show_id": "1971311993", "slug": "mannat-har-khushi-paane-ki",         "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
+    {"name": "Sayoneee",                          "show_id": "1271666144", "slug": "sayoneee",                           "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
+    {"name": "Rizz Master",                       "show_id": "1271719301", "slug": "rizz-master",                        "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
 ]
 
-# ───────────────────────────────────────────────────────────────────────────
-def init(**kwargs):
-    pass
+_save_state_cb = None
+_send_tg_cb    = None
 
-# ───────────────────────────────────────────────────────────────────────────
-# Image helpers
-# ───────────────────────────────────────────────────────────────────────────
+
+def init(**kwargs):
+    global _save_state_cb, _send_tg_cb
+    _save_state_cb = kwargs.get("save_state")
+    _send_tg_cb    = kwargs.get("send_tg")
+
+
+def _log(msg):
+    print(msg, flush=True)
+
+
+def _ist_now():
+    return datetime.datetime.now(IST)
+
+
+def _ts_to_ist_date(ts):
+    if not ts:
+        return None
+    dt = datetime.datetime.fromtimestamp(int(ts), tz=datetime.timezone.utc).astimezone(IST)
+    return dt.date()
+
+
+def _parse_date_str(txt):
+    if not txt:
+        return None
+    txt = str(txt).strip()
+    for fmt in ("%d %b %Y", "%d %B %Y", "%Y-%m-%d"):
+        try:
+            return datetime.datetime.strptime(txt, fmt).date()
+        except ValueError:
+            pass
+    m = re.match(r"(\d{4}-\d{2}-\d{2})T", txt)
+    if m:
+        try:
+            # ISO UTC timestamp (e.g. 2026-12-02T18:30:00Z) -> convert to IST
+            iso = txt.replace("Z", "+00:00")
+            return datetime.datetime.fromisoformat(iso).astimezone(IST).date()
+        except Exception:
+            pass
+    return None
+
+
+def _to_jpg_url(src):
+    if not src:
+        return None
+    if src.startswith("http"):
+        return re.sub(r"/image/upload/[^/]+/", "/image/upload/f_jpg/", src)
+    return IMG_BASE + src.lstrip("/")
+
 
 def _fetch_image(url):
-    """Download image bytes; return None on failure."""
     if not url:
         return None
     try:
@@ -99,214 +148,372 @@ def _fetch_image(url):
         if r.ok and r.content and len(r.content) > 5000:
             return r.content
     except Exception as e:
-        log.debug(f"img fetch: {e}")
+        _log(f"  [HOTSTAR] img fetch err: {e}")
     return None
 
 
 def _poster_url_from_item(item):
-    """
-    Extract best poster URL from API item dict.
-    Prefers type 'h' (horizontal/landscape) → best for Telegram.
-    Returns full f_jpg URL.
-    """
     imgs = item.get("imageSets") or []
-    # Priority 1: type 'h' — landscape horizontal
     for img in imgs:
         if str(img.get("imageType", "")).lower() == "h":
             u = img.get("publicUri", "")
             if u:
-                return u if u.startswith("http") else IMG_BASE + u
-    # Priority 2: any episode/landscape/thumbnail type
+                return _to_jpg_url(u)
     for img in imgs:
         t = str(img.get("imageType", "")).upper()
         u = img.get("publicUri", "")
         if u and ("EPISODE" in t or "THUMBNAIL" in t or "LANDSCAPE" in t):
-            return u if u.startswith("http") else IMG_BASE + u
-    # Priority 3: first available imageSet
+            return _to_jpg_url(u)
     for img in imgs:
         u = img.get("publicUri", "")
         if u:
-            return u if u.startswith("http") else IMG_BASE + u
-    # Priority 4: direct image fields
-    for key in ("poster", "landscapeImg", "squareImg", "coverImg", "imageUri"):
-        u = item.get(key, "")
-        if u:
-            return u if u.startswith("http") else IMG_BASE + u
+            return _to_jpg_url(u)
     return None
 
-
-def _show_poster_url(show_id):
-    """Get hardcoded show poster as f_jpg JPEG URL."""
-    uri = SHOW_POSTER_URIS.get(show_id)
-    return (IMG_BASE + uri) if uri else None
 
 # ───────────────────────────────────────────────────────────────────────────
 # Telegram
 # ───────────────────────────────────────────────────────────────────────────
 
-def _tg(method, **kw):
+def _tg_text(text):
+    if not BOT_TOKEN or not CHANNEL_ID:
+        return False
     try:
         r = requests.post(
-            f"https://api.telegram.org/bot{BOT_TOKEN}/{method}",
-            data={"chat_id": CHANNEL_ID, "parse_mode": "HTML", **kw},
-            timeout=30)
-        if not r.ok:
-            log.warning(f"TG {method}: {r.status_code} {r.text[:120]}")
+            f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
+            data={"chat_id": CHANNEL_ID, "text": text, "parse_mode": "HTML"},
+            timeout=30,
+        )
         return r.ok
     except Exception as e:
-        log.warning(f"TG {method}: {e}")
+        _log(f"  [HOTSTAR] TG sendMessage err: {e}")
         return False
 
 
-def _send_with_bytes(img_bytes, caption):
-    """Upload JPEG bytes directly to Telegram."""
+def _send_photo_bytes(img_bytes, caption):
+    if not BOT_TOKEN or not CHANNEL_ID:
+        return False
     try:
         r = requests.post(
             f"https://api.telegram.org/bot{BOT_TOKEN}/sendPhoto",
             data={"chat_id": CHANNEL_ID, "caption": caption, "parse_mode": "HTML"},
             files={"photo": ("ep.jpg", img_bytes, "image/jpeg")},
-            timeout=60)
+            timeout=60,
+        )
         if r.ok:
-            log.info("[HOTSTAR] ✅ Photo sent")
             return True
-        log.warning(f"TG sendPhoto: {r.status_code} {r.text[:80]}")
+        _log(f"  [HOTSTAR] TG sendPhoto: {r.status_code} {r.text[:100]}")
     except Exception as e:
-        log.warning(f"TG sendPhoto error: {e}")
+        _log(f"  [HOTSTAR] TG sendPhoto err: {e}")
     return False
 
 
 def _send(poster_url, caption):
-    """Download poster → upload bytes. Text fallback if no image."""
-    if poster_url:
-        img = _fetch_image(poster_url)
-        if img:
-            if _send_with_bytes(img, caption):
-                return True
-        log.warning(f"[HOTSTAR] poster download failed")
-    return _tg("sendMessage", text=caption)
+    img = _fetch_image(poster_url) if poster_url else None
+    if _send_tg_cb:
+        return _send_tg_cb(caption, img)
+    if img and _send_photo_bytes(img, caption):
+        return True
+    return _tg_text(caption)
+
 
 # ───────────────────────────────────────────────────────────────────────────
-# Hotstar APIs
+# Hotstar Show API & Episode API (Googlebot UA)
 # ───────────────────────────────────────────────────────────────────────────
 
-def _show_bcast(show_id):
-    """Get latestEpisodeBroadcastDate from Show API (normal browser UA)."""
-    try:
-        r = requests.get(
-            f"https://api.hotstar.com/o/v2/content/{show_id}?type=SHOW&tas=5",
-            headers=HOTSTAR_HDR, timeout=10)
-        if r.status_code == 200:
-            return r.json()["body"]["results"]["item"].get("latestEpisodeBroadcastDate")
-    except Exception as e:
-        log.debug(f"ShowAPI {show_id}: {e}")
-    return None
+def _show_api_data(show_id):
+    """Returns (latestEpisodeBroadcastDate_ts, show_poster_jpg_url)."""
+    for hdr in (GBOT_API_HDR, HOTSTAR_HDR):
+        try:
+            r = requests.get(
+                f"https://api.hotstar.com/o/v2/content/{show_id}?type=SHOW&tas=5",
+                headers=hdr, timeout=10,
+            )
+            if r.status_code == 200:
+                item = r.json()["body"]["results"]["item"]
+                return item.get("latestEpisodeBroadcastDate"), _poster_url_from_item(item)
+        except Exception:
+            pass
+    return None, None
 
 
-def _episode_info(ep_id):
-    """
-    Fetch episode API using Googlebot UA.
-    Googlebot UA bypasses the IP block that affects GitHub Actions.
-    Returns item dict or None.
-    """
+def _episode_api_info(ep_id):
     for _ in range(2):
         try:
             r = requests.get(
                 f"https://api.hotstar.com/o/v2/content/{ep_id}?type=EPISODE&tas=5",
-                headers=GBOT_HDR, timeout=10)
+                headers=GBOT_API_HDR, timeout=10,
+            )
             if r.status_code == 200:
                 return r.json()["body"]["results"]["item"]
             if r.status_code in (429, 503):
-                time.sleep(3); continue
-            log.debug(f"EpAPI {ep_id}: HTTP {r.status_code}")
+                time.sleep(2)
+                continue
             break
-        except Exception as e:
-            log.debug(f"EpAPI {ep_id}: {e}"); break
+        except Exception:
+            break
     return None
 
+
 # ───────────────────────────────────────────────────────────────────────────
-# Sitemap
+# Primary Source: Show SSR Page (__NEXT_DATA__)
 # ───────────────────────────────────────────────────────────────────────────
 
+def _extract_ssr_episodes(show):
+    """
+    Fetch Show SSR HTML with Googlebot UA and parse __NEXT_DATA__
+    PlayableContentWidget items.
+    Returns list of episode dicts sorted newest-first by date, ep_no, ep_id.
+    """
+    sid, slug = show["show_id"], show["slug"]
+    url = f"{SHOW_BASE}/{slug}/{sid}"
+    try:
+        r = requests.get(url, headers=GBOT_PAGE_HDR, timeout=15)
+        if not r.ok:
+            return []
+        m = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', r.text, re.S)
+        if not m:
+            return []
+        nd = json.loads(m.group(1))
+    except Exception as e:
+        _log(f"  [HOTSTAR] SSR parse fail ({show['name']}): {e}")
+        return []
+
+    eps = []
+    seen = set()
+
+    def walk(obj):
+        if isinstance(obj, dict):
+            data = obj.get("data")
+            if isinstance(data, dict) and "poster" in data and "tags" in data:
+                on_click = (data.get("actions") or {}).get("on_click") or []
+                watch_slug = ""
+                for act in on_click:
+                    ps = (act.get("page_navigation") or {}).get("page_slug", "")
+                    if f"/{sid}/" in ps and "/watch" in ps:
+                        watch_slug = ps.split("?")[0]
+                        break
+                if watch_slug:
+                    pm = re.search(
+                        r"/in/shows/[^/]+/" + re.escape(sid) + r"/([^/]+)/(\d+)/watch",
+                        watch_slug,
+                    )
+                    if pm:
+                        ep_slug, ep_id = pm.group(1), int(pm.group(2))
+                        if ep_id not in seen:
+                            seen.add(ep_id)
+                            sn, en, dtxt = "", "", ""
+                            for tg in (data.get("tags") or []):
+                                val = tg.get("value", "") if isinstance(tg, dict) else ""
+                                ms = re.match(r"S(\d+)\s+E(\d+)", val, re.I)
+                                if ms:
+                                    sn, en = ms.group(1), ms.group(2)
+                                elif re.search(r"\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4}", val):
+                                    dtxt = val
+                            ep_date = _parse_date_str(dtxt)
+                            poster_src = (data.get("poster") or {}).get("src", "")
+                            eps.append({
+                                "ep_id":      ep_id,
+                                "ep_slug":    ep_slug,
+                                "title":      data.get("title", "Episode"),
+                                "season_no":  sn or "01",
+                                "ep_no":      en,
+                                "date":       ep_date,
+                                "bcast":      int(datetime.datetime.combine(ep_date, datetime.time(0, 0), tzinfo=IST).timestamp()) if ep_date else 0,
+                                "poster_url": _to_jpg_url(poster_src),
+                                "watch_url":  f"https://www.hotstar.com{watch_slug}",
+                            })
+            for v in obj.values():
+                walk(v)
+        elif isinstance(obj, list):
+            for it in obj:
+                walk(it)
+
+    walk(nd)
+    eps.sort(
+        key=lambda e: (e["date"] or datetime.date.min, int(e["ep_no"] or 0), e["ep_id"]),
+        reverse=True,
+    )
+    return eps
+
+
+# ───────────────────────────────────────────────────────────────────────────
+# Fallback Source: Watch Page SSR (JSON-LD + og:image) & Targeted Sitemap
+# ───────────────────────────────────────────────────────────────────────────
+
+def _extract_watch_page_ep(show, ep_id, ep_slug):
+    """Fetch Watch Page SSR HTML for rich episode metadata & episode poster."""
+    watch_url = f"{SHOW_BASE}/{show['slug']}/{show['show_id']}/{ep_slug}/{ep_id}/watch"
+    ep = {
+        "ep_id":      ep_id,
+        "ep_slug":    ep_slug,
+        "title":      "Episode",
+        "season_no":  "01",
+        "ep_no":      "",
+        "date":       None,
+        "bcast":      0,
+        "poster_url": None,
+        "watch_url":  watch_url,
+    }
+
+    # 1. Try Watch Page SSR (JSON-LD + og:image) — never IP-blocked
+    try:
+        r = requests.get(watch_url, headers=GBOT_PAGE_HDR, timeout=15)
+        if r.ok:
+            lds = re.findall(r'<script type="application/ld\+json"[^>]*>(.*?)</script>', r.text, re.S)
+            for ld_str in lds:
+                try:
+                    ld = json.loads(ld_str)
+                except Exception:
+                    continue
+                t = ld.get("@type")
+                if t == "TVSeries":
+                    cs = ld.get("containsSeason") or {}
+                    if isinstance(cs, list) and cs:
+                        cs = cs[0]
+                    if cs.get("seasonNumber"):
+                        ep["season_no"] = str(cs["seasonNumber"])
+                    ep_obj = cs.get("episode") or {}
+                    if ep_obj.get("episodeNumber"):
+                        ep["ep_no"] = str(ep_obj["episodeNumber"])
+                    if ep_obj.get("name"):
+                        ep["title"] = ep_obj["name"]
+                    if ep_obj.get("uploadDate"):
+                        ep["date"] = _parse_date_str(ep_obj["uploadDate"])
+                    img = ep_obj.get("image") or ep_obj.get("thumbnailURL")
+                    if img:
+                        ep["poster_url"] = _to_jpg_url(img)
+                elif t == "VideoObject":
+                    if ld.get("name") and ep["title"] == "Episode":
+                        ep["title"] = ld["name"]
+                    if ld.get("uploadDate") and not ep["date"]:
+                        ep["date"] = _parse_date_str(ld["uploadDate"])
+                    img = ld.get("image") or ld.get("thumbnailURL")
+                    if img and not ep["poster_url"]:
+                        ep["poster_url"] = _to_jpg_url(img)
+
+            if not ep["poster_url"]:
+                og = re.search(r'<meta[^>]+property="og:image"[^>]+content="([^"]+)"', r.text)
+                if og:
+                    ep["poster_url"] = _to_jpg_url(og.group(1))
+    except Exception as e:
+        _log(f"  [HOTSTAR] Watch page fetch err ({ep_id}): {e}")
+
+    # 2. Enrich / fill gaps with Episode API (Googlebot UA)
+    item = _episode_api_info(ep_id)
+    if item:
+        season = item.get("season") or {}
+        if item.get("episodeNo") and not ep["ep_no"]:
+            ep["ep_no"] = str(item["episodeNo"])
+        if item.get("title") and ep["title"] == "Episode":
+            ep["title"] = item["title"]
+        if season.get("number") and ep["season_no"] == "01":
+            ep["season_no"] = str(season["number"])
+        bcast = item.get("broadCastDate", 0)
+        if bcast:
+            ep["bcast"] = bcast
+            ep["date"] = _ts_to_ist_date(bcast)
+        api_poster = _poster_url_from_item(item)
+        if api_poster:
+            ep["poster_url"] = api_poster
+
+    if ep["date"] and not ep["bcast"]:
+        ep["bcast"] = int(datetime.datetime.combine(ep["date"], datetime.time(0, 0), tzinfo=IST).timestamp())
+    return ep
+
+
 def _scan_sitemaps_for_shows(show_ids):
+    """Scan episode sitemaps ONLY for targeted fallback show_ids (keeps top 10 per show)."""
     results = {sid: [] for sid in show_ids}
-    bot_hdr = {"User-Agent": "Googlebot/2.1 (+http://www.google.com/bot.html)"}
     for i in range(1, 10):
         url = f"https://www.hotstar.com/in/new-sitemap-EPISODE-{i}.xml"
-        log.info(f"[HOTSTAR] Sitemap {i}: fetching ...")
         try:
-            r = requests.get(url, headers=bot_hdr, timeout=60)
+            r = requests.get(url, headers=GBOT_PAGE_HDR, timeout=60)
             if r.status_code == 404:
-                log.info(f"[HOTSTAR] Sitemap {i}: done (404)")
                 break
             if r.status_code != 200:
-                log.warning(f"[HOTSTAR] Sitemap {i}: HTTP {r.status_code}")
                 continue
             text = r.text
             for sid in show_ids:
                 pat = r"/in/shows/[^/]+/" + re.escape(sid) + r"/([^/]+)/(\d+)/watch"
                 for m in re.finditer(pat, text):
                     results[sid].append((int(m.group(2)), m.group(1)))
-            log.info(f"[HOTSTAR] Sitemap {i}: scanned")
+            _log(f"  [HOTSTAR] Sitemap {i}: scanned for {len(show_ids)} fallback show(s)")
         except Exception as e:
-            log.warning(f"[HOTSTAR] Sitemap {i}: {e}")
+            _log(f"  [HOTSTAR] Sitemap {i} err: {e}")
+
     for sid in results:
         seen, uniq = set(), []
         for ep_id, slug in sorted(results[sid], reverse=True):
             if ep_id not in seen:
                 seen.add(ep_id)
                 uniq.append((ep_id, slug))
+                if len(uniq) >= 10:
+                    break
         results[sid] = uniq
     return results
 
+
 # ───────────────────────────────────────────────────────────────────────────
-# Captions
+# Caption & Freshness Check
 # ───────────────────────────────────────────────────────────────────────────
 
-def _ist_now():
-    return datetime.datetime.now(
-        datetime.timezone(datetime.timedelta(hours=5, minutes=30)))
+def _caption(show, ep):
+    date_obj = ep.get("date") or _ist_now().date()
+    date_str = date_obj.strftime("%d %B %Y")
+    sn = str(ep.get("season_no") or "01").zfill(2)
+    en = str(ep.get("ep_no") or "")
+    if en.isdigit():
+        en = en.zfill(3) if len(en) < 3 else en
+    lines = [
+        "#NewEpisode #DMT #JIOHOTSTAR #Notification",
+        "",
+        f"Show Name: {show['name']}",
+        f"Season Number: {sn}",
+    ]
+    if en:
+        lines.append(f"Episode Number: {en}")
+    lines += [
+        f"Episode Title: {ep.get('title') or 'Episode'}",
+        f"Release Date: {date_str}",
+        f"Language: {show['lang']}",
+        "",
+        "Episode Link:",
+        f"<code>{ep['watch_url']}</code>",
+    ]
+    return "\n".join(lines)
 
 
-def _ep_num_from_slug(slug):
-    m = re.search(r"(?:ep(?:isode)?[-_\s]*)(\d{1,4})", slug, re.I)
-    return m.group(1).zfill(3) if m else ""
+def _is_eligible(ep, last, today_ist):
+    """
+    Returns (True, reason) only if:
+      - Not already sent (ep_id not in sent_ids and != last['ep_id'])
+      - Has a valid recent release date (Today or Yesterday IST, max MAX_AGE_DAYS old)
+      - Not older than last sent episode's date
+    """
+    ep_id = ep["ep_id"]
+    sent_ids = set(last.get("sent_ids") or [])
+    if last.get("ep_id"):
+        sent_ids.add(last["ep_id"])
+    if ep_id in sent_ids:
+        return False, "already sent"
 
+    ep_date = ep.get("date")
+    if not ep_date:
+        return False, "no date"
 
-def _caption_rich(show, ep_data, ep_slug, ep_id):
-    bcast = ep_data.get("bcast", 0)
-    if bcast:
-        dt = (datetime.datetime.fromtimestamp(bcast, tz=datetime.timezone.utc)
-              + datetime.timedelta(hours=5, minutes=30))
-        date_str = dt.strftime("%d %B %Y")
-    else:
-        date_str = _ist_now().strftime("%d %B %Y")
-    sn  = str(ep_data.get("season_no") or "01").zfill(2)
-    en  = str(ep_data.get("ep_no") or "").zfill(3)
-    url = f"{SHOW_BASE}/{show['slug']}/{show['show_id']}/{ep_slug}/{ep_id}/watch"
-    return (
-        "#NewEpisode #DMT #JIOHOTSTAR #Notification\n\n"
-        f"Show Name: {show['name']}\n"
-        f"Season Number: {sn}\n"
-        + (f"Episode Number: {en}\n" if en else "")
-        + f"Episode Title: {ep_data['title']}\n"
-        f"Release Date: {date_str}\n"
-        f"Language: {show['lang']}\n\n"
-        f"Episode Link:\n<code>{url}</code>"
-    )
+    age_days = (today_ist - ep_date).days
+    if age_days > MAX_AGE_DAYS:
+        return False, f"stale ({ep_date}, {age_days}d old)"
 
+    last_date_str = last.get("date")
+    if last_date_str:
+        last_date = _parse_date_str(last_date_str)
+        if last_date and ep_date < last_date:
+            return False, f"older than last sent ({ep_date} < {last_date})"
 
-def _caption_fallback(show, ep_slug, ep_id):
-    date_str = _ist_now().strftime("%d %B %Y")
-    en  = _ep_num_from_slug(ep_slug)
-    url = f"{SHOW_BASE}/{show['slug']}/{show['show_id']}/{ep_slug}/{ep_id}/watch"
-    return (
-        "#NewEpisode #DMT #JIOHOTSTAR #Notification\n\n"
-        f"Show Name: {show['name']}\n"
-        + (f"Episode Number: {en}\n" if en else "")
-        + f"Release Date: {date_str}\n"
-        f"Language: {show['lang']}\n\n"
-        f"Episode Link:\n<code>{url}</code>"
-    )
+    return True, "ok"
+
 
 # ───────────────────────────────────────────────────────────────────────────
 # Main
@@ -314,119 +521,168 @@ def _caption_fallback(show, ep_slug, ep_id):
 
 def run(state: dict):
     """Called by bot.py every run. Returns (ok_count, hotstar_ok)."""
-    now     = _ist_now()
-    weekday = now.weekday()
+    now       = _ist_now()
+    today_ist = now.date()
+    weekday   = now.weekday()
+
     state.setdefault("hs_last_ep", {})
-    state.setdefault("hs_cache",   {})
+    # Keep hs_cache clean & small (remove huge legacy sitemap lists if any)
+    old_cache = state.get("hs_cache") or {}
+    if any(isinstance(v, list) and len(v) > 20 for v in old_cache.values()):
+        state["hs_cache"] = {}
+    else:
+        state.setdefault("hs_cache", {})
+
     ok_count   = 0
-    hotstar_ok = False
+    checked_ok = 0
 
     todays_shows = [s for s in TIMED_SHOWS if weekday in s["days"]]
     if not todays_shows:
-        log.info("[HOTSTAR] No shows scheduled today")
-        return 0, False
+        _log("[HOTSTAR] No shows scheduled today")
+        return 0, True
 
-    # ── Phase 1: Show API – check if new episode aired ────────────────────
     need_sitemap = []
-    skip_api     = []
+    candidates   = {}   # show_id -> list of parsed episode dicts
 
+    # ── Phase 1: Show API + SSR Show Page (__NEXT_DATA__) ─────────────────
     for show in todays_shows:
         name    = show["name"]
         show_id = show["show_id"]
         last    = state["hs_last_ep"].get(name, {})
 
-        bcast = _show_bcast(show_id)
+        show_bcast_ts, show_poster = _show_api_data(show_id)
+        show_bcast_date = _ts_to_ist_date(show_bcast_ts)
 
-        if bcast is None:
-            log.info(f"[HOTSTAR] {name}: Show API unavailable -> sitemap fallback")
-            skip_api.append(show)
+        # Quick skip if Show API explicitly tells us last episode is already stale (>1d old)
+        # AND we still check SSR just in case, unless bcast matches already-sent date & ep_id
+        ssr_eps = _extract_ssr_episodes(show)
+        if ssr_eps:
+            checked_ok += 1
+            for ep in ssr_eps:
+                if not ep["poster_url"] and show_poster:
+                    ep["poster_url"] = show_poster
+            candidates[show_id] = ssr_eps
+
+        top_ssr_date = ssr_eps[0]["date"] if ssr_eps else None
+
+        # Does SSR lag behind Show API? (e.g. Rizz Master sorts Ep 1..10 asc on SSR!)
+        ssr_needs_fallback = False
+        already_synced_with_api = (
+            show_bcast_ts is not None
+            and last.get("bcast", 0) >= show_bcast_ts
+            and last.get("date") == (show_bcast_date.isoformat() if show_bcast_date else "")
+        )
+        if already_synced_with_api:
+            _log(f"== [HOTSTAR] {name}: ShowAPI already synced ({show_bcast_date})")
+            continue
+
+        if not ssr_eps:
+            ssr_needs_fallback = True
+        elif show_bcast_date and top_ssr_date and show_bcast_date > top_ssr_date:
+            if (today_ist - show_bcast_date).days <= MAX_AGE_DAYS:
+                ssr_needs_fallback = True
+
+        if ssr_needs_fallback:
+            _log(f"== [HOTSTAR] {name}: SSR top={top_ssr_date}, ShowAPI={show_bcast_date} -> sitemap fallback")
+            need_sitemap.append((show, show_poster))
         else:
-            last_bcast = last.get("bcast", 0)
-            if bcast > last_bcast:
-                log.info(f"[HOTSTAR] {name}: new episode (bcast {bcast} > {last_bcast})")
-                need_sitemap.append(show)
+            top_ep = ssr_eps[0]
+            _log(f"== [HOTSTAR] {name}: SSR Ep#{top_ep['ep_no']} ({top_ep['date']}) '{top_ep['title']}'")
+
+    # ── Phase 2: Targeted Sitemap Fallback (only for asc/missing SSR) ─────
+    if need_sitemap:
+        scan_ids   = [s["show_id"] for s, _ in need_sitemap]
+        cache      = state["hs_cache"]
+        cache_time = cache.get("_ts", 0)
+        now_ts     = now.timestamp()
+
+        if (now_ts - cache_time) > 1200 or not all(sid in cache for sid in scan_ids):
+            _log(f"[HOTSTAR] Scanning sitemaps for {len(scan_ids)} fallback show(s)...")
+            ep_map = _scan_sitemaps_for_shows(scan_ids)
+            cache.update(ep_map)
+            cache["_ts"] = now_ts
+            state["hs_cache"] = cache
+        else:
+            ep_map = cache
+
+        for show, show_poster in need_sitemap:
+            sid  = show["show_id"]
+            name = show["name"]
+            last = state["hs_last_ep"].get(name, {})
+            sent_ids = set(last.get("sent_ids") or [])
+            if last.get("ep_id"):
+                sent_ids.add(last["ep_id"])
+
+            pairs = ep_map.get(sid, [])
+            unseen = [(eid, eslug) for eid, eslug in pairs if eid not in sent_ids][:3]
+            rich_eps = []
+            for eid, eslug in unseen:
+                ep = _extract_watch_page_ep(show, eid, eslug)
+                if not ep["poster_url"] and show_poster:
+                    ep["poster_url"] = show_poster
+                rich_eps.append(ep)
+            if rich_eps:
+                checked_ok += 1
+                rich_eps.sort(
+                    key=lambda e: (e["date"] or datetime.date.min, int(e["ep_no"] or 0), e["ep_id"]),
+                    reverse=True,
+                )
+                candidates[sid] = rich_eps
+                top = rich_eps[0]
+                _log(f"== [HOTSTAR] {name}: Sitemap+Watch Ep#{top['ep_no']} ({top['date']}) '{top['title']}'")
             else:
-                log.info(f"[HOTSTAR] {name}: up to date")
+                _log(f"== [HOTSTAR] {name}: no unseen sitemap episodes")
 
-    to_scan = need_sitemap + skip_api
-    if not to_scan:
-        log.info("[HOTSTAR] All shows up to date")
-        return ok_count, hotstar_ok
-
-    # ── Phase 2: Sitemap scan ─────────────────────────────────────────────
-    scan_ids   = [s["show_id"] for s in to_scan]
-    cache      = state["hs_cache"]
-    cache_time = cache.get("_ts", 0)
-    now_ts     = now.timestamp()
-
-    if (now_ts - cache_time) > 1200 or not all(sid in cache for sid in scan_ids):
-        log.info(f"[HOTSTAR] Scanning sitemaps for {len(scan_ids)} shows ...")
-        ep_map = _scan_sitemaps_for_shows(scan_ids)
-        cache.update(ep_map)
-        cache["_ts"] = now_ts
-        state["hs_cache"] = cache
-        log.info("[HOTSTAR] Sitemap scan complete")
-    else:
-        ep_map = cache
-        log.info("[HOTSTAR] Using cached sitemap data")
-
-    # ── Phase 3: Send notifications ───────────────────────────────────────
-    for show in to_scan:
+    # ── Phase 3: Send Fresh Episodes (Oldest-eligible first, newest last) ──
+    for show in todays_shows:
         name    = show["name"]
         show_id = show["show_id"]
         last    = state["hs_last_ep"].get(name, {})
-        last_ep = last.get("ep_id", 0)
-
-        pairs = ep_map.get(show_id, [])
-        if not pairs:
-            log.info(f"[HOTSTAR] {name}: not in sitemap yet")
+        eps     = candidates.get(show_id, [])
+        if not eps:
             continue
 
-        to_send = [(eid, eslug) for eid, eslug in pairs if eid > last_ep]
-        if not to_send:
-            log.info(f"[HOTSTAR] {name}: no newer episode in sitemap")
-            cache["_ts"] = 0
+        pending = []
+        for ep in eps:
+            ok, reason = _is_eligible(ep, last, today_ist)
+            if ok:
+                pending.append(ep)
+
+        if not pending:
+            top = eps[0]
+            _, reason = _is_eligible(top, last, today_ist)
+            _log(f"  [HOTSTAR] {name}: skip ({reason})")
             continue
 
-        ep_id, ep_slug = to_send[0]
-        log.info(f"[HOTSTAR] {name}: ep_id={ep_id} slug={ep_slug}")
+        # Sort chronologically (oldest eligible -> newest)
+        # On first/migrated run (no last["date"]), send only the 1 latest episode (like SonyLIV/ZEE5)
+        pending.sort(key=lambda e: (e["date"] or datetime.date.min, int(e["ep_no"] or 0), e["ep_id"]))
+        pending = pending[-1:] if not last.get("date") else pending[-2:]
 
-        poster_url = None
-        ep_bcast   = 0
-
-        # ── Poster: Episode API with Googlebot UA (bypasses block) ────────
-        item = _episode_info(ep_id)
-        if item:
-            season   = item.get("season") or {}
-            ep_bcast = item.get("broadCastDate", 0)
-            ep_data  = {
-                "ep_no":     item.get("episodeNo", ""),
-                "title":     item.get("title", "Episode"),
-                "bcast":     ep_bcast,
-                "season_no": season.get("number", ""),
-            }
-            poster_url = _poster_url_from_item(item)
-            caption = _caption_rich(show, ep_data, ep_slug, ep_id)
-            log.info(f"[HOTSTAR] {name}: Ep#{ep_data['ep_no']} '{ep_data['title']}' | ep_poster={'YES' if poster_url else 'NO'}")
-        else:
-            log.warning(f"[HOTSTAR] {name}: Episode API blocked → show poster fallback")
-            caption = _caption_fallback(show, ep_slug, ep_id)
-
-        # ── Poster fallback: hardcoded show poster (always works) ─────────
-        if not poster_url:
-            poster_url = _show_poster_url(show_id)
-            if poster_url:
-                log.info(f"[HOTSTAR] {name}: using hardcoded show poster")
+        for ep in pending:
+            caption = _caption(show, ep)
+            sent = _send(ep["poster_url"], caption)
+            if sent:
+                sent_list = list(last.get("sent_ids") or [])
+                if last.get("ep_id") and last["ep_id"] not in sent_list:
+                    sent_list.append(last["ep_id"])
+                if ep["ep_id"] not in sent_list:
+                    sent_list.append(ep["ep_id"])
+                last = {
+                    "ep_id":    ep["ep_id"],
+                    "bcast":    ep.get("bcast", 0),
+                    "date":     ep["date"].isoformat() if ep.get("date") else today_ist.isoformat(),
+                    "sent_ids": sent_list[-25:],
+                }
+                state["hs_last_ep"][name] = last
+                if _save_state_cb:
+                    try:
+                        _save_state_cb(state)
+                    except Exception:
+                        pass
+                ok_count += 1
+                _log(f"  [HOTSTAR] SENT: {name} Ep#{ep['ep_no']} ({ep['date']}) poster={'YES' if ep['poster_url'] else 'NO'}")
             else:
-                log.warning(f"[HOTSTAR] {name}: no poster available → text only")
+                _log(f"  [HOTSTAR] FAILED: {name}")
 
-        sent = _send(poster_url, caption)
-        if sent:
-            state["hs_last_ep"][name] = {"ep_id": ep_id, "bcast": ep_bcast}
-            ok_count  += 1
-            hotstar_ok = True
-            log.info(f"[HOTSTAR] ✅ SENT: {name}")
-        else:
-            log.error(f"[HOTSTAR] ❌ FAILED: {name}")
-
-    return ok_count, hotstar_ok
+    return ok_count, (checked_ok > 0)
