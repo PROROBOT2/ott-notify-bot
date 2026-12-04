@@ -239,6 +239,9 @@
     },
     "1742": {
       "last_id": 239252
+    },
+    "1745": {
+      "last_id": 263275
     }
   },
   "dangal_series": {
@@ -507,7 +510,7 @@
         "day-27-the-debate-test"
       ]
     ],
-    "_ts": 1796373594.345831,
+    "_ts": 1796390368.518806,
     "586": [
       [
         1700104238,
@@ -716,6 +719,45 @@
       [
         1971313007,
         "aish-discovers-mannat-s-truth"
+      ]
+    ],
+    "1271728357": [],
+    "1271460779": [
+      [
+        1271728009,
+        "pehli-pitch-pehla-faisla-part-2"
+      ],
+      [
+        1271464009,
+        "pitch-your-final-ask"
+      ],
+      [
+        1271464007,
+        "pitch-to-network"
+      ],
+      [
+        1271464003,
+        "pitch-your-future"
+      ],
+      [
+        1271463999,
+        "pitch-your-price"
+      ],
+      [
+        1271463995,
+        "pitch-for-the-planet"
+      ],
+      [
+        1271463991,
+        "pitch-to-customers"
+      ],
+      [
+        1271463988,
+        "pitch-your-product"
+      ],
+      [
+        1271463982,
+        "pitch-in-60-seconds"
       ]
     ]
   },
@@ -1011,8 +1053,16 @@
       "sent_ids": [
         1641043444
       ]
+    },
+    "Pitch To Get Rich": {
+      "ep_id": 1271728009,
+      "bcast": 1796326200,
+      "date": "2026-12-04",
+      "sent_ids": [
+        1271728009
+      ]
     }
   },
   "sunnxt_yt_channel_id": "UCa9-BGvNfNB2OivX1C0oKWA",
-  "hs_max_164_id": 1641043482
+  "hs_max_164_id": 1641043508
 }
