@@ -1,24 +1,19 @@
 """
-hotstar_part.py  –  JioHotstar Episode Notifications  (v10 FINAL)
+hotstar_part.py  –  JioHotstar Episode Notifications  (v11 FINAL)
 ==================================================================
-Fixes in v10:
-  1. Primary source = Show SSR Page (__NEXT_DATA__) via Googlebot UA:
-     - Instant detection as soon as episode drops (6 AM IST, zero sitemap lag)
-     - Direct episode-specific thumbnail (poster.src), title, season, ep_no, date
-  2. Targeted Sitemap + Watch Page JSON-LD/og:image fallback:
-     - Automatically triggers only for shows whose SSR page sorts asc (e.g. Rizz Master)
-     - Extracts exact metadata + episode thumbnail from Watch Page HTML
-     - Caps hs_cache to max 10 items per fallback show (prevents state.json bloat)
-  3. Fixed broken show IDs & slugs:
-     - Yeh Rishta Kya Kehlata Hai: 586 (was broken 1500000715)
-     - Udne Ki Aasha: 1271270408 (was football clip 1260161865)
-     - Oh Humnava slug corrected
-  4. Fixed stale / old episode spam & Bigg Boss ID bug:
-     - Never compares ep_id > last_ep across seasons (uses sent_ids + date)
-     - Rejects any episode older than 1 day (never sends 15 May / 2 Feb / stale episodes)
-  5. Image format fix:
-     - Always uses /f_jpg/ (Telegram rejects AVIF from /f_auto/)
-     - Downloads JPEG bytes and uploads directly to Telegram
+Why episodes were missed at 6:15 AM IST:
+  - Hotstar's Show API updates at 6 AM IST, while SSR HTML & XML Sitemaps
+    remain cached on yesterday's episodes for hours.
+
+How v11 catches episodes INSTANTLY at 6 AM IST:
+  1. Show API Check (Googlebot UA) -> gets live latestEpisodeBroadcastDate
+  2. Show SSR Page (__NEXT_DATA__) -> fast check for all recent episodes
+  3. Live Sequential CMS Scanner (whenever Show API is ahead of SSR):
+       - Shared 1641xxxxxx serial ID pool (scans forward from hs_max_164_id)
+       - Dedicated-ID shows (e.g. Rizz Master / Bigg Boss: scans ep_id +1..+40)
+       - Fetches exact ep_no, season, title, broadCastDate & f_jpg episode poster
+  4. Targeted Sitemap + Watch Page JSON-LD fallback (only if steps 2 & 3 miss)
+  5. Strict 1-day freshness filter (MAX_AGE_DAYS = 1) + sent_ids tracking
 """
 
 import os
@@ -26,6 +21,7 @@ import re
 import json
 import time
 import datetime
+import concurrent.futures
 import requests
 
 BOT_TOKEN  = os.environ.get("TG_BOT_TOKEN") or os.environ.get("BOT_TOKEN",  "")
@@ -68,8 +64,9 @@ IMG_HDR = {
 IMG_BASE  = "https://img10.hotstar.com/image/upload/f_jpg/"
 SHOW_BASE = "https://www.hotstar.com/in/shows"
 
-# Only send episodes from today or yesterday IST (never send old May/Feb/stale eps)
+# Only notify Today or Yesterday IST episodes (never send stale/old episodes)
 MAX_AGE_DAYS = 1
+DEFAULT_164_FLOOR = 1641043342
 
 TIMED_SHOWS = [
     {"name": "Yeh Rishta Kya Kehlata Hai",      "show_id": "586",        "slug": "yeh-rishta-kya-kehlata-hai",         "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
@@ -108,8 +105,7 @@ def _ist_now():
 def _ts_to_ist_date(ts):
     if not ts:
         return None
-    dt = datetime.datetime.fromtimestamp(int(ts), tz=datetime.timezone.utc).astimezone(IST)
-    return dt.date()
+    return datetime.datetime.fromtimestamp(int(ts), tz=datetime.timezone.utc).astimezone(IST).date()
 
 
 def _parse_date_str(txt):
@@ -121,15 +117,20 @@ def _parse_date_str(txt):
             return datetime.datetime.strptime(txt, fmt).date()
         except ValueError:
             pass
-    m = re.match(r"(\d{4}-\d{2}-\d{2})T", txt)
-    if m:
+    if re.match(r"\d{4}-\d{2}-\d{2}T", txt):
         try:
-            # ISO UTC timestamp (e.g. 2026-12-02T18:30:00Z) -> convert to IST
             iso = txt.replace("Z", "+00:00")
             return datetime.datetime.fromisoformat(iso).astimezone(IST).date()
         except Exception:
             pass
     return None
+
+
+def _slugify(title):
+    s = (title or "episode").lower()
+    s = re.sub(r"['`\u2019]", "", s)
+    s = re.sub(r"[^a-z0-9]+", "-", s).strip("-")
+    return s or "episode"
 
 
 def _to_jpg_url(src):
@@ -169,6 +170,27 @@ def _poster_url_from_item(item):
         if u:
             return _to_jpg_url(u)
     return None
+
+
+def _ep_from_api_item(item, show, ep_slug=None):
+    ep_id = int(item.get("contentId", 0))
+    title = item.get("title") or "Episode"
+    slug  = ep_slug or _slugify(title)
+    sn    = str((item.get("season") or {}).get("number") or "01")
+    en    = str(item.get("episodeNo") or "")
+    bcast = item.get("broadCastDate") or 0
+    dt    = _ts_to_ist_date(bcast)
+    return {
+        "ep_id":      ep_id,
+        "ep_slug":    slug,
+        "title":      title,
+        "season_no":  sn,
+        "ep_no":      en,
+        "date":       dt,
+        "bcast":      bcast,
+        "poster_url": _poster_url_from_item(item),
+        "watch_url":  f"{SHOW_BASE}/{show['slug']}/{show['show_id']}/{slug}/{ep_id}/watch",
+    }
 
 
 # ───────────────────────────────────────────────────────────────────────────
@@ -242,12 +264,12 @@ def _episode_api_info(ep_id):
         try:
             r = requests.get(
                 f"https://api.hotstar.com/o/v2/content/{ep_id}?type=EPISODE&tas=5",
-                headers=GBOT_API_HDR, timeout=10,
+                headers=GBOT_API_HDR, timeout=8,
             )
             if r.status_code == 200:
                 return r.json()["body"]["results"]["item"]
             if r.status_code in (429, 503):
-                time.sleep(2)
+                time.sleep(1.5)
                 continue
             break
         except Exception:
@@ -256,15 +278,10 @@ def _episode_api_info(ep_id):
 
 
 # ───────────────────────────────────────────────────────────────────────────
-# Primary Source: Show SSR Page (__NEXT_DATA__)
+# Source 1: Show SSR Page (__NEXT_DATA__)
 # ───────────────────────────────────────────────────────────────────────────
 
 def _extract_ssr_episodes(show):
-    """
-    Fetch Show SSR HTML with Googlebot UA and parse __NEXT_DATA__
-    PlayableContentWidget items.
-    Returns list of episode dicts sorted newest-first by date, ep_no, ep_id.
-    """
     sid, slug = show["show_id"], show["slug"]
     url = f"{SHOW_BASE}/{slug}/{sid}"
     try:
@@ -279,8 +296,7 @@ def _extract_ssr_episodes(show):
         _log(f"  [HOTSTAR] SSR parse fail ({show['name']}): {e}")
         return []
 
-    eps = []
-    seen = set()
+    eps, seen = [], set()
 
     def walk(obj):
         if isinstance(obj, dict):
@@ -338,30 +354,72 @@ def _extract_ssr_episodes(show):
 
 
 # ───────────────────────────────────────────────────────────────────────────
-# Fallback Source: Watch Page SSR (JSON-LD + og:image) & Targeted Sitemap
+# Source 2: Real-Time Sequential CMS Episode API Scanner (6 AM Instant!)
+# ───────────────────────────────────────────────────────────────────────────
+
+def _scan_164_pool(start_id, show_by_id, max_scan=600):
+    """
+    Scan forward from start_id across Hotstar's sequential 1641xxxxxx episode ID pool.
+    Stops as soon as 35 consecutive IDs return non-200 (live tip of CMS reached).
+    Returns (found_by_show_id, new_max_164_id).
+    """
+    found = {}
+    highest_hit = start_id - 1
+    consec_miss = 0
+    cur = start_id
+    end_limit = start_id + max_scan
+
+    while cur < end_limit and consec_miss < 35:
+        batch = list(range(cur, min(cur + 30, end_limit)))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=25) as ex:
+            items = list(ex.map(_episode_api_info, batch))
+
+        for eid, item in zip(batch, items):
+            if item is None:
+                consec_miss += 1
+                continue
+            consec_miss = 0
+            if eid > highest_hit:
+                highest_hit = eid
+            sid = str((item.get("show") or {}).get("contentId") or "")
+            if sid in show_by_id:
+                ep = _ep_from_api_item(item, show_by_id[sid])
+                found.setdefault(sid, []).append(ep)
+        cur += len(batch)
+
+    return found, highest_hit
+
+
+def _scan_dedicated_show_ids(show, start_id, count=40):
+    """For non-164 shows (Bigg Boss, Rizz Master, Dhamaal), scan start_id..start_id+count."""
+    if not start_id or start_id < 1000:
+        return []
+    ids = list(range(start_id + 1, start_id + 1 + count))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=15) as ex:
+        items = list(ex.map(_episode_api_info, ids))
+    sid = show["show_id"]
+    found = []
+    for item in items:
+        if item and str((item.get("show") or {}).get("contentId") or "") == sid:
+            found.append(_ep_from_api_item(item, show))
+    return found
+
+
+# ───────────────────────────────────────────────────────────────────────────
+# Source 3: Watch Page SSR & Targeted Sitemap (Final Safety Net)
 # ───────────────────────────────────────────────────────────────────────────
 
 def _extract_watch_page_ep(show, ep_id, ep_slug):
-    """Fetch Watch Page SSR HTML for rich episode metadata & episode poster."""
     watch_url = f"{SHOW_BASE}/{show['slug']}/{show['show_id']}/{ep_slug}/{ep_id}/watch"
     ep = {
-        "ep_id":      ep_id,
-        "ep_slug":    ep_slug,
-        "title":      "Episode",
-        "season_no":  "01",
-        "ep_no":      "",
-        "date":       None,
-        "bcast":      0,
-        "poster_url": None,
-        "watch_url":  watch_url,
+        "ep_id": ep_id, "ep_slug": ep_slug, "title": "Episode",
+        "season_no": "01", "ep_no": "", "date": None, "bcast": 0,
+        "poster_url": None, "watch_url": watch_url,
     }
-
-    # 1. Try Watch Page SSR (JSON-LD + og:image) — never IP-blocked
     try:
         r = requests.get(watch_url, headers=GBOT_PAGE_HDR, timeout=15)
         if r.ok:
-            lds = re.findall(r'<script type="application/ld\+json"[^>]*>(.*?)</script>', r.text, re.S)
-            for ld_str in lds:
+            for ld_str in re.findall(r'<script type="application/ld\+json"[^>]*>(.*?)</script>', r.text, re.S):
                 try:
                     ld = json.loads(ld_str)
                 except Exception:
@@ -391,15 +449,13 @@ def _extract_watch_page_ep(show, ep_id, ep_slug):
                     img = ld.get("image") or ld.get("thumbnailURL")
                     if img and not ep["poster_url"]:
                         ep["poster_url"] = _to_jpg_url(img)
-
             if not ep["poster_url"]:
                 og = re.search(r'<meta[^>]+property="og:image"[^>]+content="([^"]+)"', r.text)
                 if og:
                     ep["poster_url"] = _to_jpg_url(og.group(1))
     except Exception as e:
-        _log(f"  [HOTSTAR] Watch page fetch err ({ep_id}): {e}")
+        _log(f"  [HOTSTAR] Watch page err ({ep_id}): {e}")
 
-    # 2. Enrich / fill gaps with Episode API (Googlebot UA)
     item = _episode_api_info(ep_id)
     if item:
         season = item.get("season") or {}
@@ -423,7 +479,6 @@ def _extract_watch_page_ep(show, ep_id, ep_slug):
 
 
 def _scan_sitemaps_for_shows(show_ids):
-    """Scan episode sitemaps ONLY for targeted fallback show_ids (keeps top 10 per show)."""
     results = {sid: [] for sid in show_ids}
     for i in range(1, 10):
         url = f"https://www.hotstar.com/in/new-sitemap-EPISODE-{i}.xml"
@@ -455,7 +510,7 @@ def _scan_sitemaps_for_shows(show_ids):
 
 
 # ───────────────────────────────────────────────────────────────────────────
-# Caption & Freshness Check
+# Caption & Eligibility
 # ───────────────────────────────────────────────────────────────────────────
 
 def _caption(show, ep):
@@ -485,12 +540,6 @@ def _caption(show, ep):
 
 
 def _is_eligible(ep, last, today_ist):
-    """
-    Returns (True, reason) only if:
-      - Not already sent (ep_id not in sent_ids and != last['ep_id'])
-      - Has a valid recent release date (Today or Yesterday IST, max MAX_AGE_DAYS old)
-      - Not older than last sent episode's date
-    """
     ep_id = ep["ep_id"]
     sent_ids = set(last.get("sent_ids") or [])
     if last.get("ep_id"):
@@ -526,7 +575,6 @@ def run(state: dict):
     weekday   = now.weekday()
 
     state.setdefault("hs_last_ep", {})
-    # Keep hs_cache clean & small (remove huge legacy sitemap lists if any)
     old_cache = state.get("hs_cache") or {}
     if any(isinstance(v, list) and len(v) > 20 for v in old_cache.values()):
         state["hs_cache"] = {}
@@ -541,63 +589,141 @@ def run(state: dict):
         _log("[HOTSTAR] No shows scheduled today")
         return 0, True
 
-    need_sitemap = []
-    candidates   = {}   # show_id -> list of parsed episode dicts
+    show_by_id   = {s["show_id"]: s for s in todays_shows}
+    candidates   = {}   # show_id -> list of ep dicts
+    show_posters = {}   # show_id -> fallback show poster URL
+    need_live_164 = []  # shows where ShowAPI > SSR (stale SSR cache at 6 AM!)
+    need_dedicated = [] # non-164 shows where ShowAPI > SSR
+    need_sitemap  = []  # final fallback if even sequential scan misses
+    api_dates     = {}  # show_id -> (show_bcast_ts, show_bcast_date)
 
-    # ── Phase 1: Show API + SSR Show Page (__NEXT_DATA__) ─────────────────
+    # Track highest known 1641xxxxxx ep_id to start sequential scan efficiently
+    known_164 = [int(state.get("hs_max_164_id") or 0), DEFAULT_164_FLOOR]
+    for rec in state["hs_last_ep"].values():
+        eid = rec.get("ep_id") or 0
+        if 1600000000 <= eid <= 1699999999:
+            known_164.append(eid)
+        for sid_ep in rec.get("sent_ids") or []:
+            if 1600000000 <= sid_ep <= 1699999999:
+                known_164.append(sid_ep)
+
+    # ── Phase 1: Show API + Show SSR Page (__NEXT_DATA__) ─────────────────
     for show in todays_shows:
         name    = show["name"]
         show_id = show["show_id"]
         last    = state["hs_last_ep"].get(name, {})
 
         show_bcast_ts, show_poster = _show_api_data(show_id)
+        if show_poster:
+            show_posters[show_id] = show_poster
         show_bcast_date = _ts_to_ist_date(show_bcast_ts)
+        api_dates[show_id] = (show_bcast_ts, show_bcast_date)
+        if show_bcast_ts is not None:
+            checked_ok += 1
 
-        # Quick skip if Show API explicitly tells us last episode is already stale (>1d old)
-        # AND we still check SSR just in case, unless bcast matches already-sent date & ep_id
+        # Quick skip if already synced with ShowAPI for this exact bcast & date
+        if (
+            show_bcast_ts is not None
+            and last.get("bcast", 0) >= show_bcast_ts
+            and last.get("date") == (show_bcast_date.isoformat() if show_bcast_date else "")
+        ):
+            _log(f"== [HOTSTAR] {name}: already up to date ({show_bcast_date})")
+            continue
+
         ssr_eps = _extract_ssr_episodes(show)
         if ssr_eps:
             checked_ok += 1
             for ep in ssr_eps:
+                if 1600000000 <= ep["ep_id"] <= 1699999999:
+                    known_164.append(ep["ep_id"])
                 if not ep["poster_url"] and show_poster:
                     ep["poster_url"] = show_poster
             candidates[show_id] = ssr_eps
 
         top_ssr_date = ssr_eps[0]["date"] if ssr_eps else None
 
-        # Does SSR lag behind Show API? (e.g. Rizz Master sorts Ep 1..10 asc on SSR!)
-        ssr_needs_fallback = False
-        already_synced_with_api = (
-            show_bcast_ts is not None
-            and last.get("bcast", 0) >= show_bcast_ts
-            and last.get("date") == (show_bcast_date.isoformat() if show_bcast_date else "")
+        # Detect when Hotstar SSR cache lags behind ShowAPI (typical at 6 AM - noon!)
+        show_ahead_of_ssr = (
+            show_bcast_date is not None
+            and (today_ist - show_bcast_date).days <= MAX_AGE_DAYS
+            and (top_ssr_date is None or show_bcast_date > top_ssr_date)
         )
-        if already_synced_with_api:
-            _log(f"== [HOTSTAR] {name}: ShowAPI already synced ({show_bcast_date})")
-            continue
 
-        if not ssr_eps:
-            ssr_needs_fallback = True
-        elif show_bcast_date and top_ssr_date and show_bcast_date > top_ssr_date:
-            if (today_ist - show_bcast_date).days <= MAX_AGE_DAYS:
-                ssr_needs_fallback = True
-
-        if ssr_needs_fallback:
-            _log(f"== [HOTSTAR] {name}: SSR top={top_ssr_date}, ShowAPI={show_bcast_date} -> sitemap fallback")
-            need_sitemap.append((show, show_poster))
+        if show_ahead_of_ssr or not ssr_eps:
+            _log(f"== [HOTSTAR] {name}: ShowAPI={show_bcast_date} > SSR={top_ssr_date} -> live scan needed")
+            last_eid = last.get("ep_id") or 0
+            # Dedicated-ID shows (not in 1641xxxxxx serial pool): Rizz Master, Bigg Boss, Dhamaal
+            if show_id in ("1971002586", "1271719301", "1271427882") or (last_eid and not (1600000000 <= last_eid <= 1699999999)):
+                need_dedicated.append((show, last_eid))
+            else:
+                need_live_164.append(show)
         else:
             top_ep = ssr_eps[0]
             _log(f"== [HOTSTAR] {name}: SSR Ep#{top_ep['ep_no']} ({top_ep['date']}) '{top_ep['title']}'")
 
-    # ── Phase 2: Targeted Sitemap Fallback (only for asc/missing SSR) ─────
+    # ── Phase 2A: Real-Time Sequential Scan of 1641xxxxxx Serial Pool ─────
+    if need_live_164:
+        start_164 = max(known_164) + 1
+        _log(f"[HOTSTAR] Live-scanning 164-pool from {start_164} for {len(need_live_164)} show(s)...")
+        pool_found, highest_164 = _scan_164_pool(start_164, show_by_id, max_scan=600)
+        if highest_164 >= start_164:
+            state["hs_max_164_id"] = highest_164
+        _log(f"[HOTSTAR] Live 164-scan reached {highest_164}, matched {len(pool_found)} show(s)")
+
+        for show in need_live_164:
+            sid = show["show_id"]
+            eps = pool_found.get(sid, [])
+            if eps:
+                existing = {e["ep_id"]: e for e in candidates.get(sid, [])}
+                for e in eps:
+                    if not e["poster_url"] and sid in show_posters:
+                        e["poster_url"] = show_posters[sid]
+                    existing[e["ep_id"]] = e
+                merged = sorted(
+                    existing.values(),
+                    key=lambda e: (e["date"] or datetime.date.min, int(e["ep_no"] or 0), e["ep_id"]),
+                    reverse=True,
+                )
+                candidates[sid] = merged
+                _log(f"  [HOTSTAR] Live match {show['name']}: Ep#{merged[0]['ep_no']} ({merged[0]['date']}) '{merged[0]['title']}'")
+            else:
+                need_sitemap.append(show)
+
+    # ── Phase 2B: Sequential Scan for Dedicated-ID Shows (Rizz/BB/Dhamaal) ─
+    for show, last_eid in need_dedicated:
+        sid = show["show_id"]
+        # Use last_eid or cached sitemap top id as base
+        base_id = last_eid
+        cached_pairs = (state.get("hs_cache") or {}).get(sid, [])
+        if cached_pairs:
+            base_id = max(base_id, max(p[0] for p in cached_pairs))
+        ded_eps = _scan_dedicated_show_ids(show, base_id, count=40)
+        if ded_eps:
+            for e in ded_eps:
+                if not e["poster_url"] and sid in show_posters:
+                    e["poster_url"] = show_posters[sid]
+            existing = {e["ep_id"]: e for e in candidates.get(sid, [])}
+            for e in ded_eps:
+                existing[e["ep_id"]] = e
+            merged = sorted(
+                existing.values(),
+                key=lambda e: (e["date"] or datetime.date.min, int(e["ep_no"] or 0), e["ep_id"]),
+                reverse=True,
+            )
+            candidates[sid] = merged
+            _log(f"  [HOTSTAR] Dedicated match {show['name']}: Ep#{merged[0]['ep_no']} ({merged[0]['date']}) '{merged[0]['title']}'")
+        else:
+            need_sitemap.append(show)
+
+    # ── Phase 2C: Targeted Sitemap + Watch Page Fallback (if still missing) ─
     if need_sitemap:
-        scan_ids   = [s["show_id"] for s, _ in need_sitemap]
+        scan_ids   = [s["show_id"] for s in need_sitemap]
         cache      = state["hs_cache"]
         cache_time = cache.get("_ts", 0)
         now_ts     = now.timestamp()
 
         if (now_ts - cache_time) > 1200 or not all(sid in cache for sid in scan_ids):
-            _log(f"[HOTSTAR] Scanning sitemaps for {len(scan_ids)} fallback show(s)...")
+            _log(f"[HOTSTAR] Sitemap fallback for {len(scan_ids)} show(s)...")
             ep_map = _scan_sitemaps_for_shows(scan_ids)
             cache.update(ep_map)
             cache["_ts"] = now_ts
@@ -605,7 +731,7 @@ def run(state: dict):
         else:
             ep_map = cache
 
-        for show, show_poster in need_sitemap:
+        for show in need_sitemap:
             sid  = show["show_id"]
             name = show["name"]
             last = state["hs_last_ep"].get(name, {})
@@ -614,26 +740,24 @@ def run(state: dict):
                 sent_ids.add(last["ep_id"])
 
             pairs = ep_map.get(sid, [])
-            unseen = [(eid, eslug) for eid, eslug in pairs if eid not in sent_ids][:3]
+            unseen = [(eid, eslug) for eid, eslug in pairs if eid not in sent_ids][:2]
             rich_eps = []
             for eid, eslug in unseen:
                 ep = _extract_watch_page_ep(show, eid, eslug)
-                if not ep["poster_url"] and show_poster:
-                    ep["poster_url"] = show_poster
+                if not ep["poster_url"] and sid in show_posters:
+                    ep["poster_url"] = show_posters[sid]
                 rich_eps.append(ep)
             if rich_eps:
-                checked_ok += 1
-                rich_eps.sort(
+                existing = {e["ep_id"]: e for e in candidates.get(sid, [])}
+                for e in rich_eps:
+                    existing[e["ep_id"]] = e
+                candidates[sid] = sorted(
+                    existing.values(),
                     key=lambda e: (e["date"] or datetime.date.min, int(e["ep_no"] or 0), e["ep_id"]),
                     reverse=True,
                 )
-                candidates[sid] = rich_eps
-                top = rich_eps[0]
-                _log(f"== [HOTSTAR] {name}: Sitemap+Watch Ep#{top['ep_no']} ({top['date']}) '{top['title']}'")
-            else:
-                _log(f"== [HOTSTAR] {name}: no unseen sitemap episodes")
 
-    # ── Phase 3: Send Fresh Episodes (Oldest-eligible first, newest last) ──
+    # ── Phase 3: Send Fresh Episodes ──────────────────────────────────────
     for show in todays_shows:
         name    = show["name"]
         show_id = show["show_id"]
@@ -642,20 +766,12 @@ def run(state: dict):
         if not eps:
             continue
 
-        pending = []
-        for ep in eps:
-            ok, reason = _is_eligible(ep, last, today_ist)
-            if ok:
-                pending.append(ep)
-
+        pending = [ep for ep in eps if _is_eligible(ep, last, today_ist)[0]]
         if not pending:
-            top = eps[0]
-            _, reason = _is_eligible(top, last, today_ist)
+            _, reason = _is_eligible(eps[0], last, today_ist)
             _log(f"  [HOTSTAR] {name}: skip ({reason})")
             continue
 
-        # Sort chronologically (oldest eligible -> newest)
-        # On first/migrated run (no last["date"]), send only the 1 latest episode (like SonyLIV/ZEE5)
         pending.sort(key=lambda e: (e["date"] or datetime.date.min, int(e["ep_no"] or 0), e["ep_id"]))
         pending = pending[-1:] if not last.get("date") else pending[-2:]
 
@@ -668,9 +784,14 @@ def run(state: dict):
                     sent_list.append(last["ep_id"])
                 if ep["ep_id"] not in sent_list:
                     sent_list.append(ep["ep_id"])
+                # Also store API broadcast ts if date matches so quick-skip triggers cleanly
+                api_ts, api_dt = api_dates.get(show_id, (None, None))
+                bcast_val = ep.get("bcast", 0)
+                if api_ts and api_dt == ep.get("date"):
+                    bcast_val = max(bcast_val, api_ts)
                 last = {
                     "ep_id":    ep["ep_id"],
-                    "bcast":    ep.get("bcast", 0),
+                    "bcast":    bcast_val,
                     "date":     ep["date"].isoformat() if ep.get("date") else today_ist.isoformat(),
                     "sent_ids": sent_list[-25:],
                 }
