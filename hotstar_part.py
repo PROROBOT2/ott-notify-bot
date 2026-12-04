@@ -85,6 +85,8 @@ TIMED_SHOWS = [
     {"name": "Dil Ki Bewafaiyaan",                "show_id": "1271715504", "slug": "dil-ki-bewafaiyaan",                 "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
     {"name": "Queen",                             "show_id": "1271705780", "slug": "queen",                              "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
     {"name": "Shayad Yahi Hai Pyaar",             "show_id": "1271646563", "slug": "shayad-yahi-hai-pyaar",              "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
+    {"name": "Band Baja Badhaai",                 "show_id": "1271728357", "slug": "band-baja-badhaai-the-big-fat-indian-weddings", "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
+    {"name": "Pitch To Get Rich",                 "show_id": "1271460779", "slug": "pitch-to-get-rich",                  "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
 ]
 
 _save_state_cb = None
@@ -655,9 +657,11 @@ def run(state: dict):
         if show_ahead_of_ssr or not ssr_eps:
             _log(f"== [HOTSTAR] {name}: ShowAPI={show_bcast_date} > SSR={top_ssr_date} -> live scan needed")
             last_eid = last.get("ep_id") or 0
-            # Dedicated-ID shows (not in 1641xxxxxx serial pool): Rizz Master, Bigg Boss, Dhamaal
-            if show_id in ("1971002586", "1271719301", "1271427882") or (last_eid and not (1600000000 <= last_eid <= 1699999999)):
-                need_dedicated.append((show, last_eid))
+            top_ssr_eid = ssr_eps[0]["ep_id"] if ssr_eps else 0
+            ref_eid = last_eid or top_ssr_eid
+            # Dedicated-ID shows (not in 1641xxxxxx serial pool): Rizz Master, Bigg Boss, Dhamaal, Pitch To Get Rich
+            if show_id in ("1971002586", "1271719301", "1271427882", "1271460779") or (ref_eid and not (1600000000 <= ref_eid <= 1699999999)):
+                need_dedicated.append((show, ref_eid))
             else:
                 need_live_164.append(show)
         else:
