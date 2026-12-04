@@ -76,6 +76,7 @@ DANGAL_SHOWS = [
     {"name": "Mann Atisundar", "link": "https://www.dangalplay.com/shows/mann-atisundar/ep-1-30/mann-atisundar-ep-number-01-1"},
     {"name": "Pati Bhramachari", "link": "https://www.dangalplay.com/shows/pati-bhramachari/ep-1-30-1/pati-bhramachari-ep-number-01"},
     {"name": "Hamari Bhabhi Number 1", "link": "https://www.dangalplay.com/shows/hamari-bhabhi-number-1/ep-1-30/hamari-bhabhi-number-1-ep-number-01"},
+    {"name": "Mehak Tere Ishq Ki", "link": "https://www.dangalplay.com/home/mehak-tere-ishq-ki-ep-01"},
     {"name": "Mann Sundar", "link": "https://www.dangalplay.com/shows/mann-sundar-ep-number-01"},
 ]
 # Naya show: ya toh {"name": "...", "link": "<us show ke kisi bhi episode ka link>"}
