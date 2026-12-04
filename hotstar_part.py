@@ -82,6 +82,9 @@ TIMED_SHOWS = [
     {"name": "Mannat Har Khushi Paane Ki",        "show_id": "1971311993", "slug": "mannat-har-khushi-paane-ki",         "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
     {"name": "Sayoneee",                          "show_id": "1271666144", "slug": "sayoneee",                           "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
     {"name": "Rizz Master",                       "show_id": "1271719301", "slug": "rizz-master",                        "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
+    {"name": "Dil Ki Bewafaiyaan",                "show_id": "1271715504", "slug": "dil-ki-bewafaiyaan",                 "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
+    {"name": "Queen",                             "show_id": "1271705780", "slug": "queen",                              "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
+    {"name": "Shayad Yahi Hai Pyaar",             "show_id": "1271646563", "slug": "shayad-yahi-hai-pyaar",              "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
 ]
 
 _save_state_cb = None
