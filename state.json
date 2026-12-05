@@ -1180,14 +1180,15 @@
       ]
     },
     "Roadies Rebirth": {
-      "ep_id": 1641043483,
-      "bcast": 1796391000,
-      "date": "2026-12-04",
+      "ep_id": 1641043580,
+      "bcast": 1796477400,
+      "date": "2026-12-05",
       "sent_ids": [
-        1641043483
+        1641043483,
+        1641043580
       ]
     }
   },
   "sunnxt_yt_channel_id": "UCa9-BGvNfNB2OivX1C0oKWA",
-  "hs_max_164_id": 1641043579
+  "hs_max_164_id": 1641043606
 }
