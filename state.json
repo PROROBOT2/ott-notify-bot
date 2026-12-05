@@ -313,16 +313,8 @@
         "neeti-s-plan-exposed"
       ],
       [
-        1641043222,
-        "jeet-saumya-s-dance-practice"
-      ],
-      [
         1641043110,
         "a-hidden-conspiracy-threatens-saumya"
-      ],
-      [
-        1641043031,
-        "saumya-secures-a-new-job"
       ],
       [
         1641042914,
@@ -347,6 +339,14 @@
       [
         1641042284,
         "jeet-s-family-visits-saumya-s-home"
+      ],
+      [
+        1641042215,
+        "jeet-stands-firm-for-saumya"
+      ],
+      [
+        1641042111,
+        "will-jeet-agree-to-anoop-s-condition"
       ]
     ],
     "1271616684": [
@@ -435,8 +435,16 @@
     ],
     "1271666144": [
       [
+        1641043378,
+        "angad-advises-maya"
+      ],
+      [
         1641043267,
         "saanvi-stands-up-to-maya-s-insults"
+      ],
+      [
+        1641043159,
+        "kabir-refuses-to-see-his-family"
       ],
       [
         1641043042,
@@ -465,17 +473,13 @@
       [
         1641042408,
         "aditya-stands-up-for-saanvi"
-      ],
-      [
-        1641042264,
-        "yuvraj-s-misdeeds-come-to-light"
-      ],
-      [
-        1641042156,
-        "sukumani-and-maya-clash-over-saanvi"
       ]
     ],
     "1271719301": [
+      [
+        1271728542,
+        "day-37-rakhi-s-bs-check"
+      ],
       [
         1271728541,
         "day-36-sharp-verdict-by-rakhi"
@@ -511,13 +515,9 @@
       [
         1271726502,
         "day-28-debate-fallout"
-      ],
-      [
-        1271726340,
-        "day-27-the-debate-test"
       ]
     ],
-    "_ts": 1796414941.240628,
+    "_ts": 1796454404.181267,
     "586": [
       [
         1700104238,
@@ -808,6 +808,48 @@
         1971071624,
         "judgement-day"
       ]
+    ],
+    "1271646563": [
+      [
+        1641043444,
+        "aarav-reassures-preeti-of-his-love"
+      ],
+      [
+        1641042978,
+        "aarav-s-care-for-preeti"
+      ],
+      [
+        1641042836,
+        "a-worrying-news-for-aarav"
+      ],
+      [
+        1641042746,
+        "preeti-meets-with-an-accident"
+      ],
+      [
+        1641042574,
+        "sundar-wants-preeti-to-open-up"
+      ],
+      [
+        1641042464,
+        "sundar-shuts-gaurav-down"
+      ],
+      [
+        1641042354,
+        "preeti-aarav-s-diwali-celebration"
+      ],
+      [
+        1641042195,
+        "aarav-reconciles-with-vaibhav"
+      ],
+      [
+        1641042043,
+        "preeti-s-arrest-over-private-photos"
+      ],
+      [
+        1641041900,
+        "preeti-struggles-with-guilt"
+      ]
     ]
   },
   "yt_sent": {
@@ -831,7 +873,8 @@
       "1-IYfK72KzI",
       "STS7vtGkUjw",
       "ZD1EqQZ2_mA",
-      "xgmAm8o7rSQ"
+      "xgmAm8o7rSQ",
+      "YHMCfZM69As"
     ],
     "Crazy XYZ": [
       "N2_hOrr5haU",
@@ -850,7 +893,8 @@
       "c_bLK-r4k7E",
       "gZccpTSghfw",
       "whNfc5bybP8",
-      "fdHRCm50QSw"
+      "fdHRCm50QSw",
+      "HPdtANypbuA"
     ],
     "The Experiment TV": [
       "dWWD9Uc1IDM",
@@ -990,13 +1034,14 @@
       ]
     },
     "Anupama": {
-      "ep_id": 1641043386,
-      "bcast": 1796401800,
-      "date": "2026-12-04",
+      "ep_id": 1641043517,
+      "bcast": 1796488200,
+      "date": "2026-12-05",
       "sent_ids": [
         1700104215,
         1641043306,
-        1641043386
+        1641043386,
+        1641043517
       ]
     },
     "Oh Humnava Tum Dena Saath Mera": {
@@ -1010,13 +1055,14 @@
       ]
     },
     "Tuu Juliet Jatt Di": {
-      "ep_id": 1641043410,
-      "bcast": 1796391000,
-      "date": "2026-12-04",
+      "ep_id": 1641043530,
+      "bcast": 1796477400,
+      "date": "2026-12-05",
       "sent_ids": [
         1641043287,
         1641043181,
-        1641043410
+        1641043410,
+        1641043530
       ]
     },
     "Dhamaal with Pati Patni aur Panga": {
@@ -1034,13 +1080,14 @@
       ]
     },
     "Mannat Har Khushi Paane Ki": {
-      "ep_id": 1641043466,
-      "bcast": 1796392800,
-      "date": "2026-12-04",
+      "ep_id": 1641043571,
+      "bcast": 1796479200,
+      "date": "2026-12-05",
       "sent_ids": [
         1971315128,
         1641043315,
-        1641043466
+        1641043466,
+        1641043571
       ]
     },
     "Sayoneee": {
@@ -1082,11 +1129,12 @@
       ]
     },
     "Dil Ki Bewafaiyaan": {
-      "ep_id": 1641043482,
-      "bcast": 1796398200,
-      "date": "2026-12-04",
+      "ep_id": 1641043577,
+      "bcast": 1796484600,
+      "date": "2026-12-05",
       "sent_ids": [
-        1641043482
+        1641043482,
+        1641043577
       ]
     },
     "Queen": {
@@ -1131,5 +1179,5 @@
     }
   },
   "sunnxt_yt_channel_id": "UCa9-BGvNfNB2OivX1C0oKWA",
-  "hs_max_164_id": 1641043508
+  "hs_max_164_id": 1641043579
 }
