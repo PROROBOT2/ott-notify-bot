@@ -20,6 +20,7 @@ CHANNEL_ID = os.environ.get("TG_CHAT_ID")   or os.environ.get("CHANNEL_ID", "")
 YT_RSS_BASE = "https://www.youtube.com/feeds/videos.xml?channel_id="
 YT_VIDEO    = "https://youtu.be/{vid}"
 YT_THUMB    = "https://i.ytimg.com/vi/{vid}/maxresdefault.jpg"
+YT_SHORTS   = 60   # videos <= 60s considered Shorts (skip them)
 
 BROWSER_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -69,7 +70,7 @@ YT_CHANNELS = [
     },
     {
         "name":       "Mr Sonu Bhai 2.0",
-        "channel_id": "",                              # auto-detect from handle
+        "channel_id": "UCZUGokLHHm5vIbJ1cLOpa-g",
         "handle":     "OfficialMrSonuBhaii2.0",
         "hashtag":    "#MrSonuBhai",
     },
@@ -87,7 +88,7 @@ YT_CHANNELS = [
     },
     {
         "name":       "Sourav Joshi Vlogs",
-        "channel_id": "UCjvgGbPP-_lZ4x8Wv85n89Q",
+        "channel_id": "UCjvgGbPPn-FgYeguc5nxG4A",
         "handle":     "souravjvlogs",
         "hashtag":    "#SouravJoshiVlogs",
     },
