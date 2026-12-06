@@ -1,19 +1,13 @@
 """
-hotstar_part.py  –  JioHotstar Episode Notifications  (v11 FINAL)
+hotstar_part.py  –  JioHotstar Episode Notifications  (v12 FINAL)
 ==================================================================
-Why episodes were missed at 6:15 AM IST:
-  - Hotstar's Show API updates at 6 AM IST, while SSR HTML & XML Sitemaps
-    remain cached on yesterday's episodes for hours.
-
-How v11 catches episodes INSTANTLY at 6 AM IST:
-  1. Show API Check (Googlebot UA) -> gets live latestEpisodeBroadcastDate
-  2. Show SSR Page (__NEXT_DATA__) -> fast check for all recent episodes
-  3. Live Sequential CMS Scanner (whenever Show API is ahead of SSR):
-       - Shared 1641xxxxxx serial ID pool (scans forward from hs_max_164_id)
-       - Dedicated-ID shows (e.g. Rizz Master / Bigg Boss: scans ep_id +1..+40)
-       - Fetches exact ep_no, season, title, broadCastDate & f_jpg episode poster
-  4. Targeted Sitemap + Watch Page JSON-LD fallback (only if steps 2 & 3 miss)
-  5. Strict 1-day freshness filter (MAX_AGE_DAYS = 1) + sent_ids tracking
+Fixes in v12:
+  - Sliding 250-ID lookback window in 164-pool scan: prevents skipping
+    pre-allocated episode IDs that publish later in the day after a
+    higher ID (like Dil Ki Bewafaiyaan) already published earlier.
+  - Forces sitemap refresh when ShowAPI is ahead & cache is stale (fixes
+    Rizz Master when IDs jump > 80 in a day).
+  - Real-time 6 AM IST detection via ShowAPI + Show SSR + Live Ep API.
 """
 
 import os
@@ -362,10 +356,10 @@ def _extract_ssr_episodes(show):
 # Source 2: Real-Time Sequential CMS Episode API Scanner (6 AM Instant!)
 # ───────────────────────────────────────────────────────────────────────────
 
-def _scan_164_pool(start_id, show_by_id, max_scan=600):
+def _scan_164_pool(start_id, show_by_id, max_scan=700):
     """
     Scan forward from start_id across Hotstar's sequential 1641xxxxxx episode ID pool.
-    Stops as soon as 35 consecutive IDs return non-200 (live tip of CMS reached).
+    Stops as soon as 45 consecutive IDs return non-200 (live tip of CMS reached).
     Returns (found_by_show_id, new_max_164_id).
     """
     found = {}
@@ -374,7 +368,7 @@ def _scan_164_pool(start_id, show_by_id, max_scan=600):
     cur = start_id
     end_limit = start_id + max_scan
 
-    while cur < end_limit and consec_miss < 35:
+    while cur < end_limit and consec_miss < 45:
         batch = list(range(cur, min(cur + 30, end_limit)))
         with concurrent.futures.ThreadPoolExecutor(max_workers=25) as ex:
             items = list(ex.map(_episode_api_info, batch))
@@ -670,10 +664,12 @@ def run(state: dict):
 
     # ── Phase 2A: Real-Time Sequential Scan of 1641xxxxxx Serial Pool ─────
     if need_live_164:
-        start_164 = max(known_164) + 1
-        _log(f"[HOTSTAR] Live-scanning 164-pool from {start_164} for {len(need_live_164)} show(s)...")
-        pool_found, highest_164 = _scan_164_pool(start_164, show_by_id, max_scan=600)
-        if highest_164 >= start_164:
+        # Sliding lookback of 250 IDs catches pre-allocated IDs that go live later in the day
+        tip_164 = max(known_164)
+        start_164 = max(DEFAULT_164_FLOOR, tip_164 - 250)
+        _log(f"[HOTSTAR] Live-scanning 164-pool from {start_164} (tip={tip_164}) for {len(need_live_164)} show(s)...")
+        pool_found, highest_164 = _scan_164_pool(start_164, show_by_id, max_scan=700)
+        if highest_164 > tip_164:
             state["hs_max_164_id"] = highest_164
         _log(f"[HOTSTAR] Live 164-scan reached {highest_164}, matched {len(pool_found)} show(s)")
 
@@ -704,7 +700,7 @@ def run(state: dict):
         cached_pairs = (state.get("hs_cache") or {}).get(sid, [])
         if cached_pairs:
             base_id = max(base_id, max(p[0] for p in cached_pairs))
-        ded_eps = _scan_dedicated_show_ids(show, base_id, count=40)
+        ded_eps = _scan_dedicated_show_ids(show, base_id, count=80)
         if ded_eps:
             for e in ded_eps:
                 if not e["poster_url"] and sid in show_posters:
@@ -729,14 +725,12 @@ def run(state: dict):
         cache_time = cache.get("_ts", 0)
         now_ts     = now.timestamp()
 
-        if (now_ts - cache_time) > 1200 or not all(sid in cache for sid in scan_ids):
-            _log(f"[HOTSTAR] Sitemap fallback for {len(scan_ids)} show(s)...")
-            ep_map = _scan_sitemaps_for_shows(scan_ids)
-            cache.update(ep_map)
-            cache["_ts"] = now_ts
-            state["hs_cache"] = cache
-        else:
-            ep_map = cache
+        # Force fresh sitemap scan whenever ShowAPI says a new ep is out & live scan missed it
+        _log(f"[HOTSTAR] Sitemap fallback for {len(scan_ids)} show(s)...")
+        ep_map = _scan_sitemaps_for_shows(scan_ids)
+        cache.update(ep_map)
+        cache["_ts"] = now_ts
+        state["hs_cache"] = cache
 
         for show in need_sitemap:
             sid  = show["show_id"]
