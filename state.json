@@ -533,7 +533,7 @@
         "day-29-the-red-flag-test"
       ]
     ],
-    "_ts": 1796538734.231296,
+    "_ts": 1796539595.938703,
     "586": [
       [
         1700104238,
@@ -877,8 +877,8 @@
         "the-grand-premiere-begins"
       ],
       [
-        1271724502,
-        "darr-panga-zaroori-hain"
+        1271724504,
+        "mahasangeet"
       ],
       [
         1271724500,
@@ -1075,7 +1075,9 @@
       "Z1XbyMrLvrE",
       "zdnGWOueyvk",
       "HtNtXXhcMTE",
-      "JZQzE9Rb2RQ"
+      "JZQzE9Rb2RQ",
+      "f_lfeTjEhI0",
+      "lJX3maRczGA"
     ],
     "Sourav Joshi Vlogs": [
       "7NXoUK6Hge8",
@@ -1083,7 +1085,9 @@
       "8CLwBJtAzcw",
       "7RIQlNdnyWs",
       "Yw1fqbsNjJg",
-      "dBV6HHx2Qtk"
+      "dBV6HHx2Qtk",
+      "OgaxO6KDhYI",
+      "_5H0tcCX2iU"
     ]
   },
   "yt_channel_ids": {},
@@ -1149,8 +1153,13 @@
       ]
     },
     "Dhamaal with Pati Patni aur Panga": {
-      "ep_id": 1641006092,
-      "bcast": 1754236800
+      "ep_id": 1271724504,
+      "bcast": 1796484600,
+      "date": "2026-12-05",
+      "sent_ids": [
+        1641006092,
+        1271724504
+      ]
     },
     "Dr. Aarambhi": {
       "ep_id": 1641043572,
