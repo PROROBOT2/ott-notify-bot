@@ -45,6 +45,10 @@ SHOWS = [
      "slug": "kaun-banega-crorepati"},
     {"name": "Pushpa Impossible", "id": 1700000921,
      "slug": "pushpa-impossible"},
+    {"name": "Lo Chudail Chali Sasural", "id": 1790007924,
+     "slug": "lo-chudail-chali-sasural"},
+    {"name": "Indian Idol - Legends Return", "id": 1790007916,
+     "slug": "indian-idol-legends-return"},
 ]
 
 # ---------------------------------------------------------------
@@ -62,6 +66,8 @@ ZEE5_SHOWS = [
     {"name": "Dilo Ki Ram Leela", "id": "0-6-4z51028474", "slug": "dilo-ki-ram-leela"},
     {"name": "Sa Re Ga Ma Pa", "id": "0-6-4z51079670", "slug": "sa-re-ga-ma-pa-2026"},
     {"name": "Jagadhatri", "id": "0-6-4z5853175", "slug": "jagadhatri"},
+    {"name": "Shubh Shagun Shehnaaiyan", "id": "0-6-4z51106676", "slug": "shubh-shagun-shehnaaiyan"},
+    {"name": "Super Smart", "id": "0-6-4z51114703", "slug": "super-smart"},
 ]
 ZEE5_PAGE = "https://www.zee5.com/tv-shows/details/{slug}/{id}"
 
@@ -78,6 +84,7 @@ DANGAL_SHOWS = [
     {"name": "Hamari Bhabhi Number 1", "link": "https://www.dangalplay.com/shows/hamari-bhabhi-number-1/ep-1-30/hamari-bhabhi-number-1-ep-number-01"},
     {"name": "Mehak Tere Ishq Ki", "series_id": 1745},
     {"name": "Mann Sundar", "link": "https://www.dangalplay.com/shows/mann-sundar-ep-number-01"},
+    {"name": "Saanche Darbar Ki Jai", "series_id": 1744},
 ]
 # Naya show: ya toh {"name": "...", "link": "<us show ke kisi bhi episode ka link>"}
 # (bot link se series_id khud nikaal leta hai), ya {"name": "...", "series_id": NUMBER}.
