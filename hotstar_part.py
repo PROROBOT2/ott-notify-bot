@@ -1,13 +1,12 @@
 """
-hotstar_part.py  –  JioHotstar Episode Notifications  (v12 FINAL)
+hotstar_part.py  –  JioHotstar Episode Notifications  (v13 FINAL)
 ==================================================================
-Fixes in v12:
-  - Sliding 250-ID lookback window in 164-pool scan: prevents skipping
-    pre-allocated episode IDs that publish later in the day after a
-    higher ID (like Dil Ki Bewafaiyaan) already published earlier.
-  - Forces sitemap refresh when ShowAPI is ahead & cache is stale (fixes
-    Rizz Master when IDs jump > 80 in a day).
-  - Real-time 6 AM IST detection via ShowAPI + Show SSR + Live Ep API.
+Fixes & Additions in v13:
+  - Added: Apsara, Kyunki Rishton Ke Bhi Roop Badalte Hain, India Ke Top 1%, Dev Vivah
+  - Upcoming 0-episode guard: skips live/sitemap scans when ShowAPI reports 0 episodes
+  - Dedicated-ID fix (Dhamaal / India Ke Top 1%): uses top SSR ID when state has
+    an old Season-1 1641xxxxxx ID so dedicated 1271xxxxxx scans work cleanly
+  - Keeps v12 sliding 250-ID lookback + fresh sitemap fallback + f_jpg thumbnails
 """
 
 import os
@@ -81,6 +80,10 @@ TIMED_SHOWS = [
     {"name": "Shayad Yahi Hai Pyaar",             "show_id": "1271646563", "slug": "shayad-yahi-hai-pyaar",              "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
     {"name": "Band Baja Badhaai",                 "show_id": "1271728357", "slug": "band-baja-badhaai-the-big-fat-indian-weddings", "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
     {"name": "Pitch To Get Rich",                 "show_id": "1271460779", "slug": "pitch-to-get-rich",                  "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
+    {"name": "Apsara",                            "show_id": "1271710860", "slug": "apsara",                             "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
+    {"name": "Kyunki Rishton Ke Bhi Roop Badalte Hain", "show_id": "1271618734", "slug": "kyunki-rishton-ke-bhi-roop-badalte-hain", "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
+    {"name": "India Ke Top 1%",                   "show_id": "1271652842", "slug": "india-ke-top-1",                     "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
+    {"name": "Dev Vivah",                         "show_id": "1271730174", "slug": "dev-vivah",                          "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
 ]
 
 _save_state_cb = None
@@ -243,7 +246,7 @@ def _send(poster_url, caption):
 # ───────────────────────────────────────────────────────────────────────────
 
 def _show_api_data(show_id):
-    """Returns (latestEpisodeBroadcastDate_ts, show_poster_jpg_url)."""
+    """Returns (latestEpisodeBroadcastDate_ts, show_poster_jpg_url, episode_cnt)."""
     for hdr in (GBOT_API_HDR, HOTSTAR_HDR):
         try:
             r = requests.get(
@@ -252,10 +255,14 @@ def _show_api_data(show_id):
             )
             if r.status_code == 200:
                 item = r.json()["body"]["results"]["item"]
-                return item.get("latestEpisodeBroadcastDate"), _poster_url_from_item(item)
+                return (
+                    item.get("latestEpisodeBroadcastDate"),
+                    _poster_url_from_item(item),
+                    item.get("episodeCnt"),
+                )
         except Exception:
             pass
-    return None, None
+    return None, None, None
 
 
 def _episode_api_info(ep_id):
@@ -612,13 +619,18 @@ def run(state: dict):
         show_id = show["show_id"]
         last    = state["hs_last_ep"].get(name, {})
 
-        show_bcast_ts, show_poster = _show_api_data(show_id)
+        show_bcast_ts, show_poster, ep_cnt = _show_api_data(show_id)
         if show_poster:
             show_posters[show_id] = show_poster
         show_bcast_date = _ts_to_ist_date(show_bcast_ts)
         api_dates[show_id] = (show_bcast_ts, show_bcast_date)
-        if show_bcast_ts is not None:
+        if show_bcast_ts is not None or ep_cnt is not None:
             checked_ok += 1
+
+        # Upcoming show with 0 episodes yet (e.g. Dev Vivah before premiere) -> skip cleanly
+        if ep_cnt == 0 and show_bcast_ts is None:
+            _log(f"== [HOTSTAR] {name}: upcoming (0 episodes yet)")
+            continue
 
         # Quick skip if already synced with ShowAPI for this exact bcast & date
         if (
@@ -648,17 +660,19 @@ def run(state: dict):
             and (top_ssr_date is None or show_bcast_date > top_ssr_date)
         )
 
-        if show_ahead_of_ssr or not ssr_eps:
+        if show_ahead_of_ssr or (not ssr_eps and show_bcast_ts is not None):
             _log(f"== [HOTSTAR] {name}: ShowAPI={show_bcast_date} > SSR={top_ssr_date} -> live scan needed")
             last_eid = last.get("ep_id") or 0
             top_ssr_eid = ssr_eps[0]["ep_id"] if ssr_eps else 0
-            ref_eid = last_eid or top_ssr_eid
-            # Dedicated-ID shows (not in 1641xxxxxx serial pool): Rizz Master, Bigg Boss, Dhamaal, Pitch To Get Rich
-            if show_id in ("1971002586", "1271719301", "1271427882", "1271460779") or (ref_eid and not (1600000000 <= ref_eid <= 1699999999)):
+            # Dedicated-ID shows (not in 1641xxxxxx pool): prefer non-164 ref ID so old S1 IDs don't mislead
+            is_dedicated = show_id in ("1971002586", "1271719301", "1271427882", "1271460779", "1271652842")
+            non_164_ref = next((x for x in (top_ssr_eid, last_eid) if x and not (1600000000 <= x <= 1699999999)), 0)
+            ref_eid = non_164_ref or last_eid or top_ssr_eid
+            if is_dedicated or non_164_ref:
                 need_dedicated.append((show, ref_eid))
             else:
                 need_live_164.append(show)
-        else:
+        elif ssr_eps:
             top_ep = ssr_eps[0]
             _log(f"== [HOTSTAR] {name}: SSR Ep#{top_ep['ep_no']} ({top_ep['date']}) '{top_ep['title']}'")
 
