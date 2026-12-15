@@ -1,12 +1,13 @@
 """
-hotstar_part.py  –  JioHotstar Episode Notifications  (v13 FINAL)
+hotstar_part.py  –  JioHotstar Episode Notifications  (v14 FINAL)
 ==================================================================
-Fixes & Additions in v13:
-  - Added: Apsara, Kyunki Rishton Ke Bhi Roop Badalte Hain, India Ke Top 1%, Dev Vivah
-  - Upcoming 0-episode guard: skips live/sitemap scans when ShowAPI reports 0 episodes
-  - Dedicated-ID fix (Dhamaal / India Ke Top 1%): uses top SSR ID when state has
-    an old Season-1 1641xxxxxx ID so dedicated 1271xxxxxx scans work cleanly
-  - Keeps v12 sliding 250-ID lookback + fresh sitemap fallback + f_jpg thumbnails
+Fixes & Additions in v14:
+  - Added: Bareilly Ke Bacchan (1271631984), Mahadev & Sons (1271512149),
+    Ek Thi Naayika (1271731700, send_all_initial=True -> sends all existing
+    episodes on first run, then new ones normally)
+  - Dedicated-ID scanner improvements (Rizz Master / Bigg Boss):
+    scans +1..+150, then if sitemap also misses, scans up to +1200 in parallel,
+    with KNOWN_DED_FLOORS so large multi-day ID jumps never get stuck.
 """
 
 import os
@@ -60,6 +61,9 @@ SHOW_BASE = "https://www.hotstar.com/in/shows"
 # Only notify Today or Yesterday IST episodes (never send stale/old episodes)
 MAX_AGE_DAYS = 1
 DEFAULT_164_FLOOR = 1641043342
+KNOWN_DED_FLOORS = {
+    "1271719301": 1271731232,   # Rizz Master Ep#47 floor (catches Ep#48+ cleanly)
+}
 
 TIMED_SHOWS = [
     {"name": "Yeh Rishta Kya Kehlata Hai",      "show_id": "586",        "slug": "yeh-rishta-kya-kehlata-hai",         "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
@@ -84,6 +88,9 @@ TIMED_SHOWS = [
     {"name": "Kyunki Rishton Ke Bhi Roop Badalte Hain", "show_id": "1271618734", "slug": "kyunki-rishton-ke-bhi-roop-badalte-hain", "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
     {"name": "India Ke Top 1%",                   "show_id": "1271652842", "slug": "india-ke-top-1",                     "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
     {"name": "Dev Vivah",                         "show_id": "1271730174", "slug": "dev-vivah",                          "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
+    {"name": "Bareilly Ke Bacchan",               "show_id": "1271631984", "slug": "bareilly-ke-bacchan",                "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
+    {"name": "Mahadev & Sons",                    "show_id": "1271512149", "slug": "mahadev-sons",                       "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
+    {"name": "Ek Thi Naayika",                    "show_id": "1271731700", "slug": "ek-thi-naayika",                     "lang": "Hindi", "days": [0,1,2,3,4,5,6], "send_all_initial": True},
 ]
 
 _save_state_cb = None
@@ -396,12 +403,12 @@ def _scan_164_pool(start_id, show_by_id, max_scan=700):
     return found, highest_hit
 
 
-def _scan_dedicated_show_ids(show, start_id, count=40):
+def _scan_dedicated_show_ids(show, start_id, count=150):
     """For non-164 shows (Bigg Boss, Rizz Master, Dhamaal), scan start_id..start_id+count."""
     if not start_id or start_id < 1000:
         return []
     ids = list(range(start_id + 1, start_id + 1 + count))
-    with concurrent.futures.ThreadPoolExecutor(max_workers=15) as ex:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=30) as ex:
         items = list(ex.map(_episode_api_info, ids))
     sid = show["show_id"]
     found = []
@@ -709,12 +716,14 @@ def run(state: dict):
     # ── Phase 2B: Sequential Scan for Dedicated-ID Shows (Rizz/BB/Dhamaal) ─
     for show, last_eid in need_dedicated:
         sid = show["show_id"]
-        # Use last_eid or cached sitemap top id as base
-        base_id = last_eid
+        base_id = max(last_eid, KNOWN_DED_FLOORS.get(sid, 0))
         cached_pairs = (state.get("hs_cache") or {}).get(sid, [])
         if cached_pairs:
             base_id = max(base_id, max(p[0] for p in cached_pairs))
-        ded_eps = _scan_dedicated_show_ids(show, base_id, count=80)
+        ded_eps = _scan_dedicated_show_ids(show, base_id, count=150)
+        if not ded_eps:
+            # Handle larger CMS jumps (e.g. Rizz Master jumping +700..+1000 in a day)
+            ded_eps = _scan_dedicated_show_ids(show, base_id + 150, count=900)
         if ded_eps:
             for e in ded_eps:
                 if not e["poster_url"] and sid in show_posters:
@@ -788,7 +797,10 @@ def run(state: dict):
             continue
 
         pending.sort(key=lambda e: (e["date"] or datetime.date.min, int(e["ep_no"] or 0), e["ep_id"]))
-        pending = pending[-1:] if not last.get("date") else pending[-2:]
+        if not last.get("date"):
+            pending = pending if show.get("send_all_initial") else pending[-1:]
+        else:
+            pending = pending[-2:]
 
         for ep in pending:
             caption = _caption(show, ep)
