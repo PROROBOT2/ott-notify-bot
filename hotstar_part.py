@@ -1,6 +1,14 @@
 """
-hotstar_part.py  –  JioHotstar Episode Notifications  (v15 FINAL)
+hotstar_part.py  –  JioHotstar Episode Notifications  (v16 FINAL)
 ==================================================================
+Fixes & Additions in v16:
+  - CRITICAL FIX (Bigg Boss / dedicated shows): old BB18 IDs (1971311714) in
+    hs_cache were hijacking base_id away from current BB episodes (1271702403+),
+    causing Bigg Boss to miss Dec 19 even after airing at 8:40 PM.
+    Now Phase 1 prefers current 1271xxxxxx IDs and Phase 2B ignores any cached
+    ID outside the active ID window (diff >= 50,000).
+  - Added Prime-Time Bigg Boss Instant-Catch (20:30–22:00 IST): peeks live
+    dedicated IDs even before ShowAPI broadcastDate cache refreshes.
 Fixes & Additions in v15:
   - Added: Koffee With Karan (1525, English, dedicated 12717138xx ID pool)
   - Early Morning Instant-Catch (05:55–06:45 IST): runs one live 164-pool
@@ -67,7 +75,8 @@ SHOW_BASE = "https://www.hotstar.com/in/shows"
 MAX_AGE_DAYS = 1
 DEFAULT_164_FLOOR = 1641043342
 KNOWN_DED_FLOORS = {
-    "1271719301": 1271731232,   # Rizz Master Ep#47 floor (catches Ep#48+ cleanly)
+    "1271719301": 1271731977,   # Rizz Master Dec 17 floor (catches newer eps cleanly)
+    "1971002586": 1271702403,   # Bigg Boss Dec 18 floor (prevents old BB18 1971311714 poisoning)
 }
 
 TIMED_SHOWS = [
@@ -677,14 +686,24 @@ def run(state: dict):
             _log(f"== [HOTSTAR] {name}: ShowAPI={show_bcast_date} > SSR={top_ssr_date} -> live scan needed")
             last_eid = last.get("ep_id") or 0
             top_ssr_eid = ssr_eps[0]["ep_id"] if ssr_eps else 0
-            # Dedicated-ID shows (not in 1641xxxxxx pool): prefer non-164 ref ID so old S1 IDs don't mislead
+            # Dedicated-ID shows (not in 1641xxxxxx pool): prefer current 1271xxxxxx / last_eid over old BB18/S1 IDs
             is_dedicated = show_id in ("1971002586", "1271719301", "1271427882", "1271460779", "1271652842", "1525")
-            non_164_ref = next((x for x in (top_ssr_eid, last_eid) if x and not (1600000000 <= x <= 1699999999)), 0)
-            ref_eid = non_164_ref or last_eid or top_ssr_eid
-            if is_dedicated or non_164_ref:
+            floor_id = KNOWN_DED_FLOORS.get(show_id, 0)
+            if is_dedicated:
+                # Prefer last_eid (from hs_last_ep) or floor_id over old 1971xxxxxx/1700xxxxxx SSR IDs
+                if last_eid and 1270000000 <= last_eid <= 1299999999:
+                    ref_eid = max(last_eid, floor_id)
+                elif top_ssr_eid and 1270000000 <= top_ssr_eid <= 1299999999:
+                    ref_eid = max(top_ssr_eid, floor_id)
+                else:
+                    ref_eid = floor_id or last_eid or top_ssr_eid
                 need_dedicated.append((show, ref_eid))
             else:
-                need_live_164.append(show)
+                non_164_ref = next((x for x in (top_ssr_eid, last_eid) if x and 1270000000 <= x <= 1299999999), 0)
+                if non_164_ref:
+                    need_dedicated.append((show, non_164_ref))
+                else:
+                    need_live_164.append(show)
         elif ssr_eps:
             top_ep = ssr_eps[0]
             _log(f"== [HOTSTAR] {name}: SSR Ep#{top_ep['ep_no']} ({top_ep['date']}) '{top_ep['title']}'")
@@ -705,6 +724,20 @@ def run(state: dict):
             _log(f"[HOTSTAR] Morning instant-catch window: peeking 164-pool for {len(pending_164)} unsent show(s)")
             early_peek_only = {s["show_id"] for s in pending_164}
             need_live_164.extend(pending_164)
+
+    # ── Prime-Time Bigg Boss Instant-Catch (20:30–22:00 IST) ──────────────
+    # Catch Bigg Boss right at ~8:40 PM IST even if ShowAPI cache hasn't refreshed.
+    in_bb_window = (now.hour == 20 and now.minute >= 30) or (now.hour == 21)
+    if in_bb_window:
+        bb_last = state["hs_last_ep"].get("Bigg Boss", {})
+        already_in_ded = any(s["show_id"] == "1971002586" for s, _ in need_dedicated)
+        if bb_last.get("date") != today_ist.isoformat() and not already_in_ded:
+            bb_show = show_by_id.get("1971002586")
+            if bb_show:
+                bb_ref = max(bb_last.get("ep_id") or 0, KNOWN_DED_FLOORS.get("1971002586", 0))
+                _log(f"[HOTSTAR] Prime-time BB instant-catch: peeking from {bb_ref}")
+                early_peek_only.add("1971002586")
+                need_dedicated.append((bb_show, bb_ref))
 
     # ── Phase 2A: Real-Time Sequential Scan of 1641xxxxxx Serial Pool ─────
     if need_live_164:
@@ -739,12 +772,20 @@ def run(state: dict):
     # ── Phase 2B: Sequential Scan for Dedicated-ID Shows (Rizz/BB/Dhamaal) ─
     for show, last_eid in need_dedicated:
         sid = show["show_id"]
-        base_id = max(last_eid, KNOWN_DED_FLOORS.get(sid, 0))
+        floor_id = KNOWN_DED_FLOORS.get(sid, 0)
+        # Never allow old 1971xxxxxx/1700xxxxxx IDs to poison a current 1271xxxxxx base_id
+        base_id = max(
+            last_eid if (not floor_id or abs(last_eid - floor_id) < 50000) else floor_id,
+            floor_id,
+        )
         cached_pairs = (state.get("hs_cache") or {}).get(sid, [])
         if cached_pairs:
-            base_id = max(base_id, max(p[0] for p in cached_pairs))
+            # Only trust cached IDs in the SAME active ID range (prevents old BB18 1971311714 poisoning)
+            in_range = [p[0] for p in cached_pairs if base_id and 0 < p[0] - base_id < 50000]
+            if in_range:
+                base_id = max(base_id, max(in_range))
         ded_eps = _scan_dedicated_show_ids(show, base_id, count=150)
-        if not ded_eps:
+        if not ded_eps and sid not in early_peek_only:
             # Handle larger CMS jumps (e.g. Rizz Master jumping +700..+1000 in a day)
             ded_eps = _scan_dedicated_show_ids(show, base_id + 150, count=900)
         if ded_eps:
@@ -761,7 +802,7 @@ def run(state: dict):
             )
             candidates[sid] = merged
             _log(f"  [HOTSTAR] Dedicated match {show['name']}: Ep#{merged[0]['ep_no']} ({merged[0]['date']}) '{merged[0]['title']}'")
-        else:
+        elif sid not in early_peek_only:
             need_sitemap.append(show)
 
     # ── Phase 2C: Targeted Sitemap + Watch Page Fallback (if still missing) ─
