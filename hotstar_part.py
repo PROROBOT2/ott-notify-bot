@@ -1,6 +1,11 @@
 """
-hotstar_part.py  –  JioHotstar Episode Notifications  (v14 FINAL)
+hotstar_part.py  –  JioHotstar Episode Notifications  (v15 FINAL)
 ==================================================================
+Fixes & Additions in v15:
+  - Added: Koffee With Karan (1525, English, dedicated 12717138xx ID pool)
+  - Early Morning Instant-Catch (05:55–06:45 IST): runs one live 164-pool
+    CMS peek even if ShowAPI broadcastDate cache lags behind at 6:00 AM IST,
+    so JioStar episodes fire right when uploaded instead of waiting till 6:30+.
 Fixes & Additions in v14:
   - Added: Bareilly Ke Bacchan (1271631984), Mahadev & Sons (1271512149),
     Ek Thi Naayika (1271731700, send_all_initial=True -> sends all existing
@@ -91,6 +96,7 @@ TIMED_SHOWS = [
     {"name": "Bareilly Ke Bacchan",               "show_id": "1271631984", "slug": "bareilly-ke-bacchan",                "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
     {"name": "Mahadev & Sons",                    "show_id": "1271512149", "slug": "mahadev-sons",                       "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
     {"name": "Ek Thi Naayika",                    "show_id": "1271731700", "slug": "ek-thi-naayika",                     "lang": "Hindi", "days": [0,1,2,3,4,5,6], "send_all_initial": True},
+    {"name": "Koffee With Karan",                 "show_id": "1525",       "slug": "koffee-with-karan",                  "lang": "English", "days": [0,1,2,3,4,5,6]},
 ]
 
 _save_state_cb = None
@@ -672,7 +678,7 @@ def run(state: dict):
             last_eid = last.get("ep_id") or 0
             top_ssr_eid = ssr_eps[0]["ep_id"] if ssr_eps else 0
             # Dedicated-ID shows (not in 1641xxxxxx pool): prefer non-164 ref ID so old S1 IDs don't mislead
-            is_dedicated = show_id in ("1971002586", "1271719301", "1271427882", "1271460779", "1271652842")
+            is_dedicated = show_id in ("1971002586", "1271719301", "1271427882", "1271460779", "1271652842", "1525")
             non_164_ref = next((x for x in (top_ssr_eid, last_eid) if x and not (1600000000 <= x <= 1699999999)), 0)
             ref_eid = non_164_ref or last_eid or top_ssr_eid
             if is_dedicated or non_164_ref:
@@ -682,6 +688,23 @@ def run(state: dict):
         elif ssr_eps:
             top_ep = ssr_eps[0]
             _log(f"== [HOTSTAR] {name}: SSR Ep#{top_ep['ep_no']} ({top_ep['date']}) '{top_ep['title']}'")
+
+    # ── Morning Instant-Catch (05:55–06:45 IST) ───────────────────────────
+    # Even if ShowAPI cache lags at 6:00 AM, peek the live 164-pool once for
+    # serials not yet sent today so episodes drop right at 6:00 AM IST.
+    early_peek_only = set()
+    in_morning_window = (now.hour == 5 and now.minute >= 55) or (now.hour == 6 and now.minute <= 45)
+    if in_morning_window and not need_live_164:
+        dedicated_set = {"1971002586", "1271719301", "1271427882", "1271460779", "1271652842", "1525"}
+        pending_164 = [
+            s for s in todays_shows
+            if s["show_id"] not in dedicated_set
+            and (state["hs_last_ep"].get(s["name"], {}).get("date") != today_ist.isoformat())
+        ]
+        if pending_164:
+            _log(f"[HOTSTAR] Morning instant-catch window: peeking 164-pool for {len(pending_164)} unsent show(s)")
+            early_peek_only = {s["show_id"] for s in pending_164}
+            need_live_164.extend(pending_164)
 
     # ── Phase 2A: Real-Time Sequential Scan of 1641xxxxxx Serial Pool ─────
     if need_live_164:
@@ -710,7 +733,7 @@ def run(state: dict):
                 )
                 candidates[sid] = merged
                 _log(f"  [HOTSTAR] Live match {show['name']}: Ep#{merged[0]['ep_no']} ({merged[0]['date']}) '{merged[0]['title']}'")
-            else:
+            elif sid not in early_peek_only:
                 need_sitemap.append(show)
 
     # ── Phase 2B: Sequential Scan for Dedicated-ID Shows (Rizz/BB/Dhamaal) ─
