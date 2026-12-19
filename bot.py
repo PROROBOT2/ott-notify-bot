@@ -68,6 +68,8 @@ ZEE5_SHOWS = [
     {"name": "Jagadhatri", "id": "0-6-4z5853175", "slug": "jagadhatri"},
     {"name": "Shubh Shagun Shehnaaiyan", "id": "0-6-4z51106676", "slug": "shubh-shagun-shehnaaiyan"},
     {"name": "Super Smart", "id": "0-6-4z51114703", "slug": "super-smart"},
+    {"name": "Mom Talks: Maa Ki Baat Maa Ke Jazbaat", "id": "0-6-4z5929613", "slug": "mom-talks-maa-ki-baat-maa-ke-jazbaat"},
+    {"name": "Men Will Be Men", "id": "0-6-4z51080627", "slug": "men-will-be-men"},
 ]
 ZEE5_PAGE = "https://www.zee5.com/tv-shows/details/{slug}/{id}"
 
