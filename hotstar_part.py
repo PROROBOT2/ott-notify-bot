@@ -1,6 +1,10 @@
 """
-hotstar_part.py  –  JioHotstar Episode Notifications  (v16 FINAL)
+hotstar_part.py  –  JioHotstar Episode Notifications  (v17 FINAL)
 ==================================================================
+Fixes & Additions in v17:
+  - Added: Andheron Ka Devta (1271733227), Ishq Sarfira (1271728365)
+  - Updated KNOWN_DED_FLOORS to Dec 21 active IDs (Rizz Master 1271734225,
+    Bigg Boss 1271702405)
 Fixes & Additions in v16:
   - CRITICAL FIX (Bigg Boss / dedicated shows): old BB18 IDs (1971311714) in
     hs_cache were hijacking base_id away from current BB episodes (1271702403+),
@@ -75,8 +79,8 @@ SHOW_BASE = "https://www.hotstar.com/in/shows"
 MAX_AGE_DAYS = 1
 DEFAULT_164_FLOOR = 1641043342
 KNOWN_DED_FLOORS = {
-    "1271719301": 1271731977,   # Rizz Master Dec 17 floor (catches newer eps cleanly)
-    "1971002586": 1271702403,   # Bigg Boss Dec 18 floor (prevents old BB18 1971311714 poisoning)
+    "1271719301": 1271734225,   # Rizz Master Dec 21 floor (catches newer eps cleanly)
+    "1971002586": 1271702405,   # Bigg Boss Dec 20 floor (prevents old BB18 1971311714 poisoning)
 }
 
 TIMED_SHOWS = [
@@ -106,6 +110,8 @@ TIMED_SHOWS = [
     {"name": "Mahadev & Sons",                    "show_id": "1271512149", "slug": "mahadev-sons",                       "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
     {"name": "Ek Thi Naayika",                    "show_id": "1271731700", "slug": "ek-thi-naayika",                     "lang": "Hindi", "days": [0,1,2,3,4,5,6], "send_all_initial": True},
     {"name": "Koffee With Karan",                 "show_id": "1525",       "slug": "koffee-with-karan",                  "lang": "English", "days": [0,1,2,3,4,5,6]},
+    {"name": "Andheron Ka Devta",                 "show_id": "1271733227", "slug": "andheron-ka-devta",                  "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
+    {"name": "Ishq Sarfira",                      "show_id": "1271728365", "slug": "ishq-sarfira",                       "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
 ]
 
 _save_state_cb = None
