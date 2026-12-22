@@ -1,6 +1,14 @@
 """
-hotstar_part.py  –  JioHotstar Episode Notifications  (v17 FINAL)
+hotstar_part.py  –  JioHotstar Episode Notifications  (v18 FINAL)
 ==================================================================
+Fixes & Additions in v18:
+  - Added: Geet - Yeh Rishta Hai Pyaar Ka (1271733621, send_all_initial=True)
+  - Fixed send_all_initial: now bypasses MAX_AGE_DAYS on the very first run
+    so ALL available episodes (even >1 day old) are sent cleanly in order,
+    then normal daily tracking resumes automatically.
+  - Added Koffee With Karan (1525) Evening Instant-Catch (18:30–20:00 IST)
+    + KNOWN_DED_FLOORS["1525"] = 1271713880 so tomorrow's 7:00 PM drop fires
+    right on time even if ShowAPI cache lags.
 Fixes & Additions in v17:
   - Added: Andheron Ka Devta (1271733227), Ishq Sarfira (1271728365)
   - Updated KNOWN_DED_FLOORS to Dec 21 active IDs (Rizz Master 1271734225,
@@ -81,6 +89,7 @@ DEFAULT_164_FLOOR = 1641043342
 KNOWN_DED_FLOORS = {
     "1271719301": 1271734225,   # Rizz Master Dec 21 floor (catches newer eps cleanly)
     "1971002586": 1271702405,   # Bigg Boss Dec 20 floor (prevents old BB18 1971311714 poisoning)
+    "1525":       1271713880,   # Koffee With Karan S9 Ep#9 floor (catches Ep#10+ cleanly)
 }
 
 TIMED_SHOWS = [
@@ -112,6 +121,7 @@ TIMED_SHOWS = [
     {"name": "Koffee With Karan",                 "show_id": "1525",       "slug": "koffee-with-karan",                  "lang": "English", "days": [0,1,2,3,4,5,6]},
     {"name": "Andheron Ka Devta",                 "show_id": "1271733227", "slug": "andheron-ka-devta",                  "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
     {"name": "Ishq Sarfira",                      "show_id": "1271728365", "slug": "ishq-sarfira",                       "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
+    {"name": "Geet - Yeh Rishta Hai Pyaar Ka",    "show_id": "1271733621", "slug": "geet-yeh-rishta-hai-pyaar-ka",       "lang": "Hindi", "days": [0,1,2,3,4,5,6], "send_all_initial": True},
 ]
 
 _save_state_cb = None
@@ -573,7 +583,7 @@ def _caption(show, ep):
     return "\n".join(lines)
 
 
-def _is_eligible(ep, last, today_ist):
+def _is_eligible(ep, last, today_ist, allow_stale=False):
     ep_id = ep["ep_id"]
     sent_ids = set(last.get("sent_ids") or [])
     if last.get("ep_id"):
@@ -586,7 +596,7 @@ def _is_eligible(ep, last, today_ist):
         return False, "no date"
 
     age_days = (today_ist - ep_date).days
-    if age_days > MAX_AGE_DAYS:
+    if not allow_stale and age_days > MAX_AGE_DAYS:
         return False, f"stale ({ep_date}, {age_days}d old)"
 
     last_date_str = last.get("date")
@@ -731,6 +741,20 @@ def run(state: dict):
             early_peek_only = {s["show_id"] for s in pending_164}
             need_live_164.extend(pending_164)
 
+    # ── Evening Koffee With Karan Instant-Catch (18:30–20:00 IST) ─────────
+    # Catch Koffee With Karan right around 7:00 PM IST even if ShowAPI cache lags.
+    in_kwk_window = (now.hour == 18 and now.minute >= 30) or (now.hour == 19) or (now.hour == 20 and now.minute == 0)
+    if in_kwk_window:
+        kwk_last = state["hs_last_ep"].get("Koffee With Karan", {})
+        already_in_ded = any(s["show_id"] == "1525" for s, _ in need_dedicated)
+        if kwk_last.get("date") != today_ist.isoformat() and not already_in_ded:
+            kwk_show = show_by_id.get("1525")
+            if kwk_show:
+                kwk_ref = max(kwk_last.get("ep_id") or 0, KNOWN_DED_FLOORS.get("1525", 0))
+                _log(f"[HOTSTAR] Evening KWK instant-catch: peeking from {kwk_ref}")
+                early_peek_only.add("1525")
+                need_dedicated.append((kwk_show, kwk_ref))
+
     # ── Prime-Time Bigg Boss Instant-Catch (20:30–22:00 IST) ──────────────
     # Catch Bigg Boss right at ~8:40 PM IST even if ShowAPI cache hasn't refreshed.
     in_bb_window = (now.hour == 20 and now.minute >= 30) or (now.hour == 21)
@@ -860,9 +884,10 @@ def run(state: dict):
         if not eps:
             continue
 
-        pending = [ep for ep in eps if _is_eligible(ep, last, today_ist)[0]]
+        allow_stale = bool(show.get("send_all_initial") and not last.get("date"))
+        pending = [ep for ep in eps if _is_eligible(ep, last, today_ist, allow_stale=allow_stale)[0]]
         if not pending:
-            _, reason = _is_eligible(eps[0], last, today_ist)
+            _, reason = _is_eligible(eps[0], last, today_ist, allow_stale=allow_stale)
             _log(f"  [HOTSTAR] {name}: skip ({reason})")
             continue
 
