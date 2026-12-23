@@ -1,6 +1,16 @@
 """
-hotstar_part.py  –  JioHotstar Episode Notifications  (v18 FINAL)
+hotstar_part.py  –  JioHotstar Episode Notifications  (v20 FINAL)
 ==================================================================
+Fixes & Additions in v20:
+  - Added: Kaand: Yuva Crime Files (1271739632), Pyaar Ka Pressure Cooker (1271723577)
+  - All caption lines are now BOLD (<b>...</b>) with HTML-safe escaping,
+    while the Episode Link stays monospace (<code>...</code>).
+Fixes & Additions in v19:
+  - Added Episode Duration line (e.g. "Duration: 22 min") extracted from
+    Episode API seconds, SSR tags, or Watch Page JSON-LD (no buttons, no
+    show-wise hashtags).
+  - Auto-fetches duration via Episode API if SSR episode didn't include it.
+  - Added optional Admin DM failure alert (only if ADMIN_CHAT_ID env var set).
 Fixes & Additions in v18:
   - Added: Geet - Yeh Rishta Hai Pyaar Ka (1271733621, send_all_initial=True)
   - Fixed send_all_initial: now bypasses MAX_AGE_DAYS on the very first run
@@ -37,6 +47,7 @@ Fixes & Additions in v14:
 
 import os
 import re
+import html
 import json
 import time
 import datetime
@@ -122,6 +133,8 @@ TIMED_SHOWS = [
     {"name": "Andheron Ka Devta",                 "show_id": "1271733227", "slug": "andheron-ka-devta",                  "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
     {"name": "Ishq Sarfira",                      "show_id": "1271728365", "slug": "ishq-sarfira",                       "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
     {"name": "Geet - Yeh Rishta Hai Pyaar Ka",    "show_id": "1271733621", "slug": "geet-yeh-rishta-hai-pyaar-ka",       "lang": "Hindi", "days": [0,1,2,3,4,5,6], "send_all_initial": True},
+    {"name": "Kaand: Yuva Crime Files",           "show_id": "1271739632", "slug": "kaand-yuva-crime-files",             "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
+    {"name": "Pyaar Ka Pressure Cooker",          "show_id": "1271723577", "slug": "pyaar-ka-pressure-cooker",           "lang": "Hindi", "days": [0,1,2,3,4,5,6]},
 ]
 
 _save_state_cb = None
@@ -212,6 +225,41 @@ def _poster_url_from_item(item):
     return None
 
 
+def _format_duration(val):
+    """Format seconds (int/float), ISO-8601 PT.. string, or tag ('22m'/'1h 5m') into '22 min' / '1 hr 5 min'."""
+    if val is None or val == "":
+        return ""
+    total_sec = None
+    if isinstance(val, (int, float)):
+        total_sec = int(val)
+    elif isinstance(val, str):
+        s = val.strip()
+        if s.isdigit():
+            total_sec = int(s)
+        else:
+            m_iso = re.match(r"^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$", s, re.I)
+            if m_iso and any(m_iso.groups()):
+                h = int(m_iso.group(1) or 0)
+                m = int(m_iso.group(2) or 0)
+                sec = int(m_iso.group(3) or 0)
+                total_sec = h * 3600 + m * 60 + sec
+            else:
+                m_hm = re.match(r"^(?:(\d+)\s*h(?:r|rs)?)?\s*(?:(\d+)\s*m(?:in|ins)?)?$", s, re.I)
+                if m_hm and any(m_hm.groups()):
+                    h = int(m_hm.group(1) or 0)
+                    m = int(m_hm.group(2) or 0)
+                    total_sec = h * 3600 + m * 60
+    if not total_sec or total_sec < 60:
+        return ""
+    mins = round(total_sec / 60)
+    h, m = divmod(mins, 60)
+    if h and m:
+        return f"{h} hr {m} min"
+    if h:
+        return f"{h} hr"
+    return f"{m} min"
+
+
 def _ep_from_api_item(item, show, ep_slug=None):
     ep_id = int(item.get("contentId", 0))
     title = item.get("title") or "Episode"
@@ -228,6 +276,7 @@ def _ep_from_api_item(item, show, ep_slug=None):
         "ep_no":      en,
         "date":       dt,
         "bcast":      bcast,
+        "duration":   _format_duration(item.get("duration")),
         "poster_url": _poster_url_from_item(item),
         "watch_url":  f"{SHOW_BASE}/{show['slug']}/{show['show_id']}/{slug}/{ep_id}/watch",
     }
@@ -362,7 +411,7 @@ def _extract_ssr_episodes(show):
                         ep_slug, ep_id = pm.group(1), int(pm.group(2))
                         if ep_id not in seen:
                             seen.add(ep_id)
-                            sn, en, dtxt = "", "", ""
+                            sn, en, dtxt, dur_txt = "", "", "", ""
                             for tg in (data.get("tags") or []):
                                 val = tg.get("value", "") if isinstance(tg, dict) else ""
                                 ms = re.match(r"S(\d+)\s+E(\d+)", val, re.I)
@@ -370,6 +419,10 @@ def _extract_ssr_episodes(show):
                                     sn, en = ms.group(1), ms.group(2)
                                 elif re.search(r"\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4}", val):
                                     dtxt = val
+                                elif not dur_txt:
+                                    dur_cand = _format_duration(val)
+                                    if dur_cand:
+                                        dur_txt = dur_cand
                             ep_date = _parse_date_str(dtxt)
                             poster_src = (data.get("poster") or {}).get("src", "")
                             eps.append({
@@ -380,6 +433,7 @@ def _extract_ssr_episodes(show):
                                 "ep_no":      en,
                                 "date":       ep_date,
                                 "bcast":      int(datetime.datetime.combine(ep_date, datetime.time(0, 0), tzinfo=IST).timestamp()) if ep_date else 0,
+                                "duration":   dur_txt,
                                 "poster_url": _to_jpg_url(poster_src),
                                 "watch_url":  f"https://www.hotstar.com{watch_slug}",
                             })
@@ -458,7 +512,7 @@ def _extract_watch_page_ep(show, ep_id, ep_slug):
     ep = {
         "ep_id": ep_id, "ep_slug": ep_slug, "title": "Episode",
         "season_no": "01", "ep_no": "", "date": None, "bcast": 0,
-        "poster_url": None, "watch_url": watch_url,
+        "duration": "", "poster_url": None, "watch_url": watch_url,
     }
     try:
         r = requests.get(watch_url, headers=GBOT_PAGE_HDR, timeout=15)
@@ -482,6 +536,8 @@ def _extract_watch_page_ep(show, ep_id, ep_slug):
                         ep["title"] = ep_obj["name"]
                     if ep_obj.get("uploadDate"):
                         ep["date"] = _parse_date_str(ep_obj["uploadDate"])
+                    if ep_obj.get("duration") and not ep["duration"]:
+                        ep["duration"] = _format_duration(ep_obj["duration"])
                     img = ep_obj.get("image") or ep_obj.get("thumbnailURL")
                     if img:
                         ep["poster_url"] = _to_jpg_url(img)
@@ -490,6 +546,8 @@ def _extract_watch_page_ep(show, ep_id, ep_slug):
                         ep["title"] = ld["name"]
                     if ld.get("uploadDate") and not ep["date"]:
                         ep["date"] = _parse_date_str(ld["uploadDate"])
+                    if ld.get("duration") and not ep["duration"]:
+                        ep["duration"] = _format_duration(ld["duration"])
                     img = ld.get("image") or ld.get("thumbnailURL")
                     if img and not ep["poster_url"]:
                         ep["poster_url"] = _to_jpg_url(img)
@@ -516,6 +574,8 @@ def _extract_watch_page_ep(show, ep_id, ep_slug):
         api_poster = _poster_url_from_item(item)
         if api_poster:
             ep["poster_url"] = api_poster
+        if item.get("duration") and not ep["duration"]:
+            ep["duration"] = _format_duration(item["duration"])
 
     if ep["date"] and not ep["bcast"]:
         ep["bcast"] = int(datetime.datetime.combine(ep["date"], datetime.time(0, 0), tzinfo=IST).timestamp())
@@ -565,20 +625,24 @@ def _caption(show, ep):
     if en.isdigit():
         en = en.zfill(3) if len(en) < 3 else en
     lines = [
-        "#NewEpisode #DMT #JIOHOTSTAR #Notification",
+        "<b>#NewEpisode #DMT #JIOHOTSTAR #Notification</b>",
         "",
-        f"Show Name: {show['name']}",
-        f"Season Number: {sn}",
+        f"<b>Show Name: {html.escape(show['name'], quote=False)}</b>",
+        f"<b>Season Number: {sn}</b>",
     ]
     if en:
-        lines.append(f"Episode Number: {en}")
+        lines.append(f"<b>Episode Number: {en}</b>")
     lines += [
-        f"Episode Title: {ep.get('title') or 'Episode'}",
-        f"Release Date: {date_str}",
-        f"Language: {show['lang']}",
+        f"<b>Episode Title: {html.escape(ep.get('title') or 'Episode', quote=False)}</b>",
+        f"<b>Release Date: {date_str}</b>",
+    ]
+    if ep.get("duration"):
+        lines.append(f"<b>Duration: {html.escape(ep['duration'], quote=False)}</b>")
+    lines += [
+        f"<b>Language: {html.escape(show['lang'], quote=False)}</b>",
         "",
-        "Episode Link:",
-        f"<code>{ep['watch_url']}</code>",
+        "<b>Episode Link:</b>",
+        f"<code>{html.escape(ep['watch_url'], quote=False)}</code>",
     ]
     return "\n".join(lines)
 
@@ -898,6 +962,10 @@ def run(state: dict):
             pending = pending[-2:]
 
         for ep in pending:
+            if not ep.get("duration") and ep.get("ep_id"):
+                api_item = _episode_api_info(ep["ep_id"])
+                if api_item and api_item.get("duration"):
+                    ep["duration"] = _format_duration(api_item["duration"])
             caption = _caption(show, ep)
             sent = _send(ep["poster_url"], caption)
             if sent:
