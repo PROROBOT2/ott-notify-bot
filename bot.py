@@ -181,7 +181,7 @@ def episode_link(show, m):
 def build_caption(show, m, link):
     when = avail_time(m).astimezone(IST).strftime("%d %B %Y")
     lines = [
-        "#NewEpisode #DMT #SONYLIV #Notification",
+        "<b>#NewEpisode #DMT #SONYLIV #Notification</b>",
         "",
         f"<b>Show Name: {html.escape(show['name'], quote=False)}</b>",
     ]
@@ -356,24 +356,24 @@ def zee5_release_date(e):
 
 def zee5_caption(show, e):
     lines = [
-        "#NewEpisode #ZEE5 #Notification",
+        "<b>#NewEpisode #ZEE5 #Notification</b>",
         "",
-        f"Show Name: {html.escape(show['name'], quote=False)}",
+        f"<b>Show Name: {html.escape(show['name'], quote=False)}</b>",
     ]
     season = e.get("season")
     if season not in (None, ""):
         try:
-            lines.append(f"Season Number: {int(season):02d}")
+            lines.append(f"<b>Season Number: {int(season):02d}</b>")
         except (TypeError, ValueError):
-            lines.append(f"Season Number: {html.escape(str(season), quote=False)}")
+            lines.append(f"<b>Season Number: {html.escape(str(season), quote=False)}</b>")
     if e.get("number"):
-        lines.append(f"Episode Number: {html.escape(str(e['number']), quote=False)}")
+        lines.append(f"<b>Episode Number: {html.escape(str(e['number']), quote=False)}</b>")
     lines += [
-        f"Episode Title: {html.escape(e['title'], quote=False)}",
-        f"Release Date: {zee5_release_date(e)}",
-        "Language: Hindi",
+        f"<b>Episode Title: {html.escape(e['title'], quote=False)}</b>",
+        f"<b>Release Date: {zee5_release_date(e)}</b>",
+        "<b>Language: Hindi</b>",
         "",
-        "Show Link:",
+        "<b>Show Link:</b>",
         f"<code>{html.escape(e['url'], quote=False)}</code>",
     ]
     return "\n".join(lines)
@@ -548,7 +548,7 @@ def dangal_caption(show, e):
         when = datetime.now(IST).strftime("%d %B %Y")
     link = f"{DANGAL_SITE}/{e['permalink']}"
     lines = [
-        "#NewEpisode #DMT #DANGALPLAY #Notification",
+        "<b>#NewEpisode #DMT #DANGALPLAY #Notification</b>",
         "",
         f"<b>Show Name: {html.escape(show['name'], quote=False)}</b>",
     ]
