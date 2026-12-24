@@ -776,6 +776,16 @@ def main():
     except Exception as e:
         print("== [SUNNXT] sunnxt_part.py chala nahi:", repr(e))
 
+    # --- Netflix & Amazon Prime Video (Hindi Movies via TMDB) ---
+    np_ok = False
+    try:
+        import netflix_prime_part
+        netflix_prime_part.init(send_tg=send_tg, save_state=save_state)
+        n_ok, np_ok = netflix_prime_part.run(state)
+        ok += n_ok
+    except Exception as e:
+        print("== [NETFLIX/PRIME] netflix_prime_part.py chala nahi:", repr(e))
+
     # --- Summary ---
     print("=== SUMMARY (kaun kitna theek chala) ===")
     print(f"SonyLIV : {sony_ok}/{len(SHOWS)} shows")
@@ -784,6 +794,7 @@ def main():
     print(f"Hotstar : {'theek chala' if hs_ok else 'NAHI chala / block'}")
     print(f"YouTube : {'theek chala' if yt_ok else 'NAHI chala / koi video nahi'}")
     print(f"SunNXT  : {'theek chala' if sn_ok else 'NAHI chala / koi episode nahi'}")
+    print(f"NF/Prime: {'theek chala' if np_ok else 'NAHI chala / skip'}")
 
     save_state(state)
     if ok == 0:
