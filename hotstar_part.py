@@ -859,6 +859,19 @@ def run(state: dict):
                 early_peek_only.add("1971002586")
                 need_dedicated.append((bb_show, bb_ref))
 
+    # ── Prime-Time Pyaar Ka Pressure Cooker Instant-Catch (20:55–22:00 IST) ─
+    # Drops daily at 9:00 PM IST on JioHotstar (Colors TV 10:30 PM).
+    in_pkpc_window = (now.hour == 20 and now.minute >= 55) or (now.hour == 21)
+    if in_pkpc_window:
+        pkpc_last = state["hs_last_ep"].get("Pyaar Ka Pressure Cooker", {})
+        already_in_164 = any(s["show_id"] == "1271723577" for s in need_live_164)
+        if pkpc_last.get("date") != today_ist.isoformat() and not already_in_164:
+            pkpc_show = show_by_id.get("1271723577")
+            if pkpc_show:
+                _log("[HOTSTAR] Prime-time Pyaar Ka Pressure Cooker instant-catch: peeking 164-pool")
+                early_peek_only.add("1271723577")
+                need_live_164.append(pkpc_show)
+
     # ── Phase 2A: Real-Time Sequential Scan of 1641xxxxxx Serial Pool ─────
     if need_live_164:
         # Sliding lookback of 250 IDs catches pre-allocated IDs that go live later in the day
