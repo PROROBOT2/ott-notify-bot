@@ -1,14 +1,12 @@
 """
-netflix_prime_part.py  –  Netflix & Amazon Prime Video Hindi Movies Notifier (v1)
+netflix_prime_part.py  –  Netflix & Amazon Prime Video Hindi Movies Notifier (v2)
 =================================================================================
-Uses TMDB API (free) to detect new Hindi movies streaming in India (region=IN):
-  - Netflix            (watch_provider = 8)
-  - Amazon Prime Video (watch_provider = 119)
-
-Setup (once):
-  1. Get free API key (v3 auth) from https://www.themoviedb.org/settings/api
-  2. Add GitHub Secret: TMDB_API_KEY
-  3. Already wired into bot.py and .github/workflows/notify.yml
+Fixes in v2:
+  - Uses flatrate monetization + 90-day lookback so theatrical Hindi movies
+    that arrive later on Netflix/Prime Video are caught cleanly.
+  - Per-platform first-run tracking (so Prime Video isn't skipped just because
+    Netflix already sent a movie).
+  - Bumped MAX_INITIAL = 2, MAX_PER_RUN = 3.
 """
 
 import os
@@ -29,9 +27,9 @@ PROVIDERS = [
     {"key": "prime",   "name": "Amazon Prime Video", "provider_id": "119", "tag": "#PRIMEVIDEO"},
 ]
 
-LOOKBACK_DAYS = 30
-MAX_INITIAL   = 1   # On very first run, send only latest 1 movie per platform
-MAX_PER_RUN   = 2   # Avoid spam on any single run
+LOOKBACK_DAYS = 90
+MAX_INITIAL   = 2   # On very first run per platform, send latest 2 movies
+MAX_PER_RUN   = 3   # Avoid spam on any single run
 MAX_SEEN      = 250
 
 _send_tg_cb    = None
@@ -115,14 +113,15 @@ def _tmdb_discover_movies(provider_id, today_ist):
     date_gte = (today_ist - datetime.timedelta(days=LOOKBACK_DAYS)).isoformat()
     date_lte = today_ist.isoformat()
     params = {
-        "api_key":                TMDB_API_KEY,
-        "watch_region":           "IN",
-        "with_watch_providers":   provider_id,
-        "with_original_language": "hi",
-        "sort_by":                "primary_release_date.desc",
-        "primary_release_date.gte": date_gte,
-        "primary_release_date.lte": date_lte,
-        "page":                   1,
+        "api_key":                     TMDB_API_KEY,
+        "watch_region":                "IN",
+        "with_watch_providers":        provider_id,
+        "with_watch_monetization_types": "flatrate",
+        "with_original_language":      "hi",
+        "sort_by":                     "primary_release_date.desc",
+        "primary_release_date.gte":    date_gte,
+        "primary_release_date.lte":    date_lte,
+        "page":                        1,
     }
     r = requests.get(f"{TMDB_BASE}/discover/movie", params=params, timeout=20)
     r.raise_for_status()
@@ -177,11 +176,11 @@ def run(state: dict):
     today_ist = _ist_now().date()
     seen = list(state.get("tmdb_sent") or [])
     seen_set = set(seen)
-    is_first_run = not seen
     ok_count = 0
     any_ok = False
 
     for prov in PROVIDERS:
+        prov_first_run = not any(k.startswith(f"{prov['key']}_") for k in seen_set)
         _log(f"== [{prov['name'].upper()}] Checking Hindi movies...")
         try:
             movies = _tmdb_discover_movies(prov["provider_id"], today_ist)
@@ -204,7 +203,7 @@ def run(state: dict):
             _log("  Naya kuch nahi")
             continue
 
-        if is_first_run:
+        if prov_first_run:
             # Mark older ones seen so first run never spams the channel
             for item_key, _ in new_items[MAX_INITIAL:]:
                 seen.append(item_key)
