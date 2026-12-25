@@ -1,6 +1,12 @@
 """
-hotstar_part.py  –  JioHotstar Episode Notifications  (v21 FINAL)
+hotstar_part.py  –  JioHotstar Episode Notifications  (v22 FINAL)
 ==================================================================
+Fixes & Additions in v22:
+  - Fixed Pyaar Ka Pressure Cooker (1271723577): confirmed it uses dedicated
+    1271740xxx IDs (not 1641xxxxxx pool!). Added to dedicated set +
+    KNOWN_DED_FLOORS["1271723577"] = 1271740205 so 9:00 PM instant-catch
+    peeks the exact right ID pool.
+  - Updated KNOWN_DED_FLOORS["1525"] = 1271713882 (KWK Dec 23 episode).
 Fixes & Additions in v21 (Speed + Zero-Delay Upgrade):
   - Parallel Phase 1: fetches ShowAPI + SSR across all shows concurrently
     (ThreadPoolExecutor, 8 workers) — cuts run time from ~1-3 min to ~10 sec!
@@ -108,7 +114,8 @@ DEFAULT_164_FLOOR = 1641043342
 KNOWN_DED_FLOORS = {
     "1271719301": 1271734225,   # Rizz Master Dec 21 floor (catches newer eps cleanly)
     "1971002586": 1271702405,   # Bigg Boss Dec 20 floor (prevents old BB18 1971311714 poisoning)
-    "1525":       1271713880,   # Koffee With Karan S9 Ep#9 floor (catches Ep#10+ cleanly)
+    "1525":       1271713882,   # Koffee With Karan Dec 23 floor (catches newer eps cleanly)
+    "1271723577": 1271740205,   # Pyaar Ka Pressure Cooker Dec 24 floor (1271740xxx pool)
 }
 
 TIMED_SHOWS = [
@@ -792,7 +799,7 @@ def run(state: dict):
             last_eid = last.get("ep_id") or 0
             top_ssr_eid = ssr_eps[0]["ep_id"] if ssr_eps else 0
             # Dedicated-ID shows (not in 1641xxxxxx pool): prefer current 1271xxxxxx / last_eid over old BB18/S1 IDs
-            is_dedicated = show_id in ("1971002586", "1271719301", "1271427882", "1271460779", "1271652842", "1525")
+            is_dedicated = show_id in ("1971002586", "1271719301", "1271427882", "1271460779", "1271652842", "1525", "1271723577")
             floor_id = KNOWN_DED_FLOORS.get(show_id, 0)
             if is_dedicated:
                 if last_eid and 1270000000 <= last_eid <= 1299999999:
@@ -820,7 +827,7 @@ def run(state: dict):
     early_peek_only = set()
     in_morning_window = (now.hour == 5 and now.minute >= 55) or (now.hour == 6 and now.minute <= 45)
     if in_morning_window and not need_live_164:
-        dedicated_set = {"1971002586", "1271719301", "1271427882", "1271460779", "1271652842", "1525"}
+        dedicated_set = {"1971002586", "1271719301", "1271427882", "1271460779", "1271652842", "1525", "1271723577"}
         pending_164 = [
             s for s in todays_shows
             if s["show_id"] not in dedicated_set
@@ -860,17 +867,18 @@ def run(state: dict):
                 need_dedicated.append((bb_show, bb_ref))
 
     # ── Prime-Time Pyaar Ka Pressure Cooker Instant-Catch (20:55–22:00 IST) ─
-    # Drops daily at 9:00 PM IST on JioHotstar (Colors TV 10:30 PM).
+    # Drops daily at 9:00 PM IST on JioHotstar (uses dedicated 1271740xxx IDs).
     in_pkpc_window = (now.hour == 20 and now.minute >= 55) or (now.hour == 21)
     if in_pkpc_window:
         pkpc_last = state["hs_last_ep"].get("Pyaar Ka Pressure Cooker", {})
-        already_in_164 = any(s["show_id"] == "1271723577" for s in need_live_164)
-        if pkpc_last.get("date") != today_ist.isoformat() and not already_in_164:
+        already_in_ded = any(s["show_id"] == "1271723577" for s, _ in need_dedicated)
+        if pkpc_last.get("date") != today_ist.isoformat() and not already_in_ded:
             pkpc_show = show_by_id.get("1271723577")
             if pkpc_show:
-                _log("[HOTSTAR] Prime-time Pyaar Ka Pressure Cooker instant-catch: peeking 164-pool")
+                pkpc_ref = max(pkpc_last.get("ep_id") or 0, KNOWN_DED_FLOORS.get("1271723577", 0))
+                _log(f"[HOTSTAR] Prime-time PKPC instant-catch: peeking from {pkpc_ref}")
                 early_peek_only.add("1271723577")
-                need_live_164.append(pkpc_show)
+                need_dedicated.append((pkpc_show, pkpc_ref))
 
     # ── Phase 2A: Real-Time Sequential Scan of 1641xxxxxx Serial Pool ─────
     if need_live_164:
