@@ -10,13 +10,17 @@ Fixes in v2:
 """
 
 import os
+import re
 import html
 import datetime
 import requests
+from urllib.parse import quote
 
 BOT_TOKEN    = os.environ.get("TG_BOT_TOKEN") or os.environ.get("BOT_TOKEN", "")
 CHANNEL_ID   = os.environ.get("TG_CHAT_ID")   or os.environ.get("CHANNEL_ID", "")
 TMDB_API_KEY = os.environ.get("TMDB_API_KEY", "").strip()
+
+WATCHMODE_API_KEY = os.environ.get("WATCHMODE_API_KEY", "").strip()
 
 IST = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
 TMDB_BASE = "https://api.themoviedb.org/3"
@@ -31,6 +35,12 @@ PROVIDERS = [
 # "name" TMDB jaisa hi English naam, "platform" = "netflix" ya "prime"
 TV_SHOWS = [
     {"name": "Beast Games", "platform": "prime"},
+    {"name": "The Great Indian Kapil Show", "platform": "netflix",
+     "link": "https://www.netflix.com/in/title/81737430",
+     "resend": "1"},   # latest dobara bhejna ho toh number badhao
+    # "from" = is date se pehle ke episodes nahi aayenge
+    {"name": "Lock Upp", "platform": "netflix", "from": "2027-01-01"},
+    {"name": "Alliance", "platform": "prime", "from": "2027-01-01"},
 ]
 
 LOOKBACK_DAYS = 90
@@ -151,12 +161,75 @@ def _tmdb_movie_details(movie_id):
     return {}
 
 
+def _title_poster(kind, tmdb_id):
+    """Naam likha hua asli poster: pehle Hindi, phir English. kind = "movie" ya "tv"."""
+    try:
+        r = requests.get(f"{TMDB_BASE}/{kind}/{tmdb_id}/images",
+                         params={"api_key": TMDB_API_KEY, "include_image_language": "hi,en"},
+                         timeout=15)
+        posters = r.json().get("posters") or []
+    except Exception as e:
+        _log(f"  [NP] poster list err: {type(e).__name__}")
+        return None
+    rank = {"hi": 2, "en": 1}
+    posters = [p for p in posters if p.get("iso_639_1") in rank]
+    if not posters:
+        return None
+    best = max(posters, key=lambda p: (rank[p["iso_639_1"]],
+                                       p.get("vote_average", 0), p.get("width", 0)))
+    return best["file_path"]
+
+
+def _netflix_in(url):
+    """Kisi bhi Netflix title link ko /in/title/<id> format me badlo."""
+    m = re.search(r"netflix\.com/(?:[a-z-]+/)?title/(\d+)", url)
+    return f"https://www.netflix.com/in/title/{m.group(1)}" if m else url
+
+
+def _wikidata_netflix_id(kind, tmdb_id):
+    """Free, bina key: TMDB -> Wikidata -> Netflix ID (P1874)."""
+    try:
+        qid = _tmdb_get(f"/{kind}/{tmdb_id}/external_ids").get("wikidata_id")
+        if not qid:
+            return None
+        r = requests.get(f"https://www.wikidata.org/wiki/Special:EntityData/{qid}.json",
+                         headers={"User-Agent": "ott-notify-bot/1.0"}, timeout=15)
+        claims = r.json()["entities"][qid]["claims"]
+        return claims["P1874"][0]["mainsnak"]["datavalue"]["value"]
+    except Exception:
+        return None
+
+
+def _watch_link(prov, kind, tmdb_id, title):
+    """Netflix / Prime ka link. Watchmode se seedha page; na mile toh us app ka search link."""
+    if WATCHMODE_API_KEY:
+        try:
+            r = requests.get(
+                f"https://api.watchmode.com/v1/title/{kind}-{tmdb_id}/sources/",
+                params={"apiKey": WATCHMODE_API_KEY, "regions": "IN"}, timeout=15)
+            want = "netflix" if prov["key"] == "netflix" else "prime"
+            for src in r.json():
+                url = src.get("web_url") or ""
+                if (src.get("region") == "IN" and want in src.get("name", "").lower()
+                        and url.startswith("http")):
+                    return _netflix_in(url) if want == "netflix" else url
+        except Exception as e:
+            _log(f"  [NP] watchmode err: {type(e).__name__}")
+    q = quote(title)
+    if prov["key"] == "netflix":
+        nid = _wikidata_netflix_id(kind, tmdb_id)
+        if nid:
+            return f"https://www.netflix.com/in/title/{nid}"
+        return f"https://www.netflix.com/search?q={q}"
+    return f"https://www.primevideo.com/search?phrase={q}"
+
+
 def _build_caption(prov, movie, details):
     title   = details.get("title") or movie.get("title") or "Movie"
     rdate   = _format_date(details.get("release_date") or movie.get("release_date"))
     runtime = _format_runtime(details.get("runtime"))
     mid     = movie["id"]
-    link    = f"https://www.themoviedb.org/movie/{mid}/watch?locale=IN"
+    link    = _watch_link(prov, "movie", mid, title)
 
     lines = [
         f"<b>#NewMovie #DMT {prov['tag']} #Notification</b>",
@@ -193,8 +266,15 @@ def _run_shows(state):
         prov = next(p for p in PROVIDERS if p["key"] == show["platform"])
         try:
             results = _tmdb_get("/search/tv", query=name).get("results") or []
-            match = next((x for x in results
-                          if x.get("name", "").lower() == name.lower()), None)
+            want = name.lower()
+            found = [x for x in results
+                     if x.get("name", "").lower() == want
+                     or x.get("name", "").lower().startswith(want + ":")]
+            # ek naam ke kai show hon toh Hindi wala aur sabse naya lo
+            match = max(found, key=lambda x: (x.get("original_language") == "hi",
+                                              x.get("first_air_date") or ""), default=None)
+            if match and "from" in show and match.get("original_language") != "hi":
+                match = None
             if not match:
                 _log(f"  [TV] {name}: TMDB pe nahi mila (naam check karo)")
                 continue
@@ -211,11 +291,15 @@ def _run_shows(state):
 
         aired = [x for x in eps if x.get("air_date") and x["air_date"] <= today
                  and x["episode_number"] <= last["episode_number"]]
+        aired = [x for x in aired if x["air_date"] >= show.get("from", "")]
+        done = state.setdefault("tv_resend", {})
+        if show.get("resend") and done.get(name) != show["resend"]:
+            seen.pop(name, None)
         prev = seen.get(name)
         if prev:
             new = [x for x in aired if [season, x["episode_number"]] > prev][:MAX_PER_RUN]
         else:
-            new = aired[-1:]
+            new = aired[:MAX_PER_RUN] if "from" in show else aired[-1:]
 
         for ep in new:
             title = ep.get("name") or f"Episode {ep['episode_number']}"
@@ -230,12 +314,17 @@ def _run_shows(state):
             runtime = _format_runtime(ep.get("runtime"))
             if runtime:
                 lines.append(f"<b>Duration: {runtime}</b>")
-            img = ep.get("still_path") or info.get("backdrop_path")
+            link = show.get("link") or _watch_link(prov, "tv", match["id"], name)
+            lines += ["", "<b>Watch Link:</b>", f"<code>{html.escape(link, quote=False)}</code>"]
+            img = (_title_poster("tv", match["id"]) or info.get("poster_path")
+                   or ep.get("still_path") or info.get("backdrop_path"))
             if not _send("\n".join(lines), _fetch_image(f"{IMG_BASE}{img}" if img else None)):
                 _log(f"  [TV] FAILED: {name}")
                 break
             seen[name] = [season, ep["episode_number"]]
             sent += 1
+            if show.get("resend"):
+                done[name] = show["resend"]
             _log(f"  [TV] SENT: {name} S{season}E{ep['episode_number']}")
     return sent
 
@@ -287,7 +376,8 @@ def run(state: dict):
 
         for item_key, m in to_send:
             details = _tmdb_movie_details(m["id"])
-            img_path = details.get("backdrop_path") or m.get("backdrop_path") or details.get("poster_path") or m.get("poster_path")
+            img_path = (_title_poster("movie", m["id"]) or details.get("poster_path") or m.get("poster_path")
+                        or details.get("backdrop_path") or m.get("backdrop_path"))
             img_url  = f"{IMG_BASE}{img_path}" if img_path else None
             caption  = _build_caption(prov, m, details)
             img_bytes = _fetch_image(img_url)
