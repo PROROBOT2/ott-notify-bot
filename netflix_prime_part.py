@@ -20,7 +20,7 @@ TMDB_API_KEY = os.environ.get("TMDB_API_KEY", "").strip()
 
 IST = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
 TMDB_BASE = "https://api.themoviedb.org/3"
-IMG_BASE  = "https://image.tmdb.org/t/p/w1280"
+IMG_BASE  = "https://image.tmdb.org/t/p/original"
 
 PROVIDERS = [
     {"key": "netflix", "name": "Netflix",            "provider_id": "8",   "tag": "#NETFLIX"},
@@ -83,6 +83,9 @@ def _fetch_image(url):
     try:
         r = requests.get(url, timeout=20)
         if r.status_code == 200 and len(r.content) > 2000:
+            # Telegram photo limit 10 MB: badi file ho toh w1280 lo
+            if len(r.content) > 10_000_000 and "/original/" in url:
+                return _fetch_image(url.replace("/original/", "/w1280/"))
             return r.content
     except Exception as e:
         _log(f"  [NP] img err: {e}")
