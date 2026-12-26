@@ -362,6 +362,98 @@ def _fetch_netflix_html(link):
     return r.text, r.status_code
 
 
+def _decode_nf_text(text):
+    """Unescape \\xHH and \\uXXXX sequences commonly embedded in Netflix reactContext JS."""
+    def _hx(m):
+        try:
+            return chr(int(m.group(1), 16))
+        except Exception:
+            return m.group(0)
+    out = re.sub(r"\\x([0-9a-fA-F]{2})", _hx, text)
+    out = out.replace(r"\/", "/").replace(r"\u002F", "/").replace(r"\u002f", "/")
+    out = out.replace(r"\u0026", "&").replace(r"\u0027", "'").replace(r"\u0022", '"')
+    return out
+
+
+def _netflix_latest_from_json(page):
+    """Strategy 1: parse official episode objects (with full-res nflxso.net stills) from embedded JSON."""
+    seasons_found = [int(x) for x in re.findall(r'"seasonNumber"\s*:\s*(\d{1,2})|"seq"\s*:\s*(\d{1,2})\s*,\s*"__typename"\s*:\s*"Season"|Season\s+(\d{1,2})\b', page) for x in x if x]
+    # Look for Netflix embedded script blocks containing episode data
+    best = None  # (season, ep_no, title, img_url)
+    for m_obj in re.finditer(r'\{[^{}]*"(?:__typename"\s*:\s*"Episode"|episodeNumber"\s*:\s*\d+|"seq"\s*:\s*\d+)[^{}]*\}', page):
+        blob = _decode_nf_text(m_obj.group(0))
+        if "nflxso.net" not in blob:
+            # Check a small surrounding window for adjacent stills/artwork object
+            win = _decode_nf_text(page[m_obj.start():min(len(page), m_obj.end() + 1800)])
+        else:
+            win = blob
+
+        em = re.search(r'"(?:episodeNumber|number|seq)"\s*:\s*(\d{1,3})\b', blob)
+        tm = re.search(r'"title"\s*:\s*"([^"]{2,200})"', blob)
+        if not (em and tm):
+            continue
+        ep_no = int(em.group(1))
+        title = html.unescape(tm.group(1)).strip()
+        if not title or title.lower().startswith(("season ", "trailer", "teaser")):
+            continue
+
+        # Must have a real episode still URL nearby (skip logo/avatar/boxshot)
+        urls = re.findall(r'https://[^"\'\s\\<>]+nflxso\.net/[^"\'\s\\<>]+', win)
+        clean_urls = [
+            u for u in urls
+            if not any(bad in u.lower() for bad in ("logo", "avatar", "icon", "boxshot", "blur", "rating"))
+        ]
+        if not clean_urls:
+            continue
+
+        # Prefer largest explicit resolution in URL if present (e.g. 1280/1920/640)
+        def _url_score(u):
+            wm = re.search(r"[/_](\d{3,4})[x_/]", u)
+            return int(wm.group(1)) if wm else 0
+        img_url = max(clean_urls, key=_url_score)
+
+        sm = re.search(r'"seasonNumber"\s*:\s*(\d{1,2})\b', win)
+        s_no = int(sm.group(1)) if sm else (max(seasons_found) if seasons_found else 1)
+
+        cand = (s_no, ep_no, title, img_url)
+        if best is None or (cand[0], cand[1]) > (best[0], best[1]):
+            best = cand
+
+    if best:
+        return {"season": best[0], "episode_number": best[1], "name": best[2], "image": best[3]}
+    return None
+
+
+def _netflix_latest_from_dom(page):
+    """Strategy 2: parse official episode cards from Netflix rendered HTML DOM."""
+    seasons = [int(x) for x in re.findall(r"Season\s+(\d{1,2})\b", page)]
+    season_no = max(seasons) if seasons else 1
+    patterns = [
+        r'data-uia="episode-title"[^>]*>\s*(?:(\d{1,3})\.\s*)?([^<>]{3,200}?)\s*<',
+        r">\s*(\d{1,3})\.\s+([^<>]{3,200}?)\s*<",
+        r">\s*Episode\s+(\d{1,3})\s*[:\-–]\s*([^<>]{3,200}?)\s*<",
+    ]
+    best = None
+    for pat in patterns:
+        matches = list(re.finditer(pat, page, re.I))
+        for idx, m in enumerate(matches, 1):
+            num = int(m.group(1)) if m.group(1) else idx
+            title = html.unescape(m.group(2)).strip()
+            if not title or len(title) < 2:
+                continue
+            chunk = page[max(0, m.start() - 6000):m.start() + 1000]
+            img_url = _pick_best_netflix_img(chunk)
+            if not img_url:
+                continue
+            if best is None or num > best[0]:
+                best = (num, title, img_url)
+        if best:
+            break
+    if best:
+        return {"season": season_no, "episode_number": best[0], "name": best[1], "image": best[2]}
+    return None
+
+
 def _netflix_latest(link):
     """DIRECT Netflix public title page se latest episode: season, number, title, official still (NO TMDB)."""
     try:
@@ -369,18 +461,23 @@ def _netflix_latest(link):
         _log(f"  [TV] Netflix fetch HTTP {code}, len={len(page)}")
         if code != 200 or len(page) < 2000:
             return None
-        found = list(re.finditer(r">\s*(\d{1,3})\.\s+([^<>]{3,200}?)\s*<", page))
-        seasons = [int(x) for x in re.findall(r"Season\s+(\d{1,2})\b", page)]
-        if not found:
-            _log("  [TV] Netflix page pe episode title pattern nahi mila")
+
+        ep = _netflix_latest_from_json(page)
+        src = "JSON"
+        if not ep:
+            ep = _netflix_latest_from_dom(page)
+            src = "DOM"
+
+        if not ep:
+            has_react = "reactContext" in page
+            has_ld = "application/ld+json" in page
+            nflx_cnt = len(re.findall(r"nflxso\.net/", page))
+            ep_word = len(re.findall(r"episode-title|\"episodeNumber\"|\"__typename\":\"Episode\"", page, re.I))
+            _log(f"  [TV] Netflix parse miss (react={has_react} ld={has_ld} nflx_imgs={nflx_cnt} ep_hints={ep_word})")
             return None
-        season_no = max(seasons) if seasons else 1
-        m = max(found, key=lambda x: int(x.group(1)))
-        chunk = page[max(0, m.start() - 6000):m.start() + 1000]
-        img_url = _pick_best_netflix_img(chunk)
-        _log(f"  [TV] Netflix matched S{season_no:02d}E{int(m.group(1)):02d} '{html.unescape(m.group(2))}' img={'YES' if img_url else 'NO'}")
-        return {"season": season_no, "episode_number": int(m.group(1)),
-                "name": html.unescape(m.group(2)), "image": img_url}
+
+        _log(f"  [TV] Netflix [{src}] matched S{ep['season']:02d}E{ep['episode_number']:02d} '{ep['name']}' img={'YES' if ep['image'] else 'NO'}")
+        return ep
     except Exception as e:
         _log(f"  [TV] Netflix page err: {type(e).__name__}: {e}")
         return None
