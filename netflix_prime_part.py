@@ -418,30 +418,38 @@ def _netflix_latest_from_ld(page):
 
 
 def _netflix_latest_from_json(page):
-    """Strategy 1: decode entire reactContext first, then parse official episode objects."""
+    """Strategy 1: decode entire reactContext first, then parse nested episode objects."""
     dec = _decode_nf_text(page)
     seasons_found = [
         int(x) for grp in re.findall(
-            r'"seasonNumber"\s*:\s*(\d{1,2})|"seq"\s*:\s*(\d{1,2})\s*,\s*"__typename"\s*:\s*"Season"|Season\s+(\d{1,2})\b',
+            r'"seasonNumber"\s*:\s*(\d{1,2})|"season"\s*:\s*(\d{1,2})\b|Season\s+(\d{1,2})\b',
             dec,
         ) for x in grp if x
     ]
+    default_season = max(seasons_found) if seasons_found else 1
     best = None  # (season, ep_no, title, img_url)
-    # Match Netflix episode objects using seq / episodeNumber / interestingMoment / stills
-    for m_obj in re.finditer(r'\{[^{}]{0,2000}"(?:episodeNumber|seq|number)"\s*:\s*\d{1,3}[^{}]{0,2000}\}', dec):
-        blob = m_obj.group(0)
-        if '"title"' not in blob:
+
+    # Scan around every episode/seq/number marker (handles NESTED JSON objects!)
+    for m in re.finditer(r'"(?:episodeNumber|seq|episodeNum|episode_number)"\s*:\s*(\d{1,3})\b', dec):
+        ep_no = int(m.group(1))
+        if ep_no <= 0 or ep_no > 200:
             continue
-        em = re.search(r'"(?:episodeNumber|seq|number)"\s*:\s*(\d{1,3})\b', blob)
-        tm = re.search(r'"title"\s*:\s*"([^"]{2,200})"', blob)
-        if not (em and tm):
+        start = max(0, m.start() - 1200)
+        end = min(len(dec), m.end() + 2500)
+        win = dec[start:end]
+
+        # Find nearest episode title ("title":"..." or "name":"...")
+        tm = (
+            re.search(r'"title"\s*:\s*"([^"]{2,200})"', win[max(0, m.start() - start - 500):m.end() - start + 800])
+            or re.search(r'"name"\s*:\s*"([^"]{2,200})"', win[max(0, m.start() - start - 500):m.end() - start + 800])
+        )
+        if not tm:
             continue
-        ep_no = int(em.group(1))
         title = html.unescape(tm.group(1)).strip()
-        if not title or title.lower().startswith(("season ", "trailer", "teaser", "netflix")):
+        if not title or title.lower().startswith(("season ", "trailer", "teaser", "netflix", "the great indian kapil")):
             continue
 
-        win = dec[m_obj.start():min(len(dec), m_obj.end() + 2500)]
+        # Must have a real episode still URL inside the same nested window
         urls = re.findall(r'https://[^"\'\s\\<>]+nflxso\.net/[^"\'\s\\<>]+', win)
         clean_urls = [
             u for u in urls
@@ -455,8 +463,8 @@ def _netflix_latest_from_json(page):
             return int(wm.group(1)) if wm else 0
         img_url = max(clean_urls, key=_url_score)
 
-        sm = re.search(r'"seasonNumber"\s*:\s*(\d{1,2})\b', win)
-        s_no = int(sm.group(1)) if sm else (max(seasons_found) if seasons_found else 1)
+        sm = re.search(r'"(?:seasonNumber|season)"\s*:\s*(\d{1,2})\b', win)
+        s_no = int(sm.group(1)) if sm else default_season
 
         cand = (s_no, ep_no, title, img_url)
         if best is None or (cand[0], cand[1]) > (best[0], best[1]):
@@ -516,10 +524,9 @@ def _netflix_latest(link):
 
         if not ep:
             dec = _decode_nf_text(page)
-            ld_raw = re.findall(r'<script[^>]*type=["\']application/ld\+json["\'][^>]*>(.*?)</script>', page, re.S | re.I)
-            ld_snip = (ld_raw[0].strip()[:260].replace("\n", " ")) if ld_raw else "none"
-            has_ep = len(re.findall(r'episode|kapoor|sikandar', dec, re.I))
-            _log(f"  [TV] Netflix parse miss (dec_ep_hits={has_ep} ld_sample={ld_snip})")
+            mk = re.search(r'sikandar|kapoor boys', dec, re.I)
+            snip = dec[max(0, mk.start() - 180):mk.end() + 300].replace("\n", " ") if mk else "no-title-hit"
+            _log(f"  [TV] Netflix parse miss (snip={snip})")
             return None
 
         _log(f"  [TV] Netflix [{src}] matched S{ep['season']:02d}E{ep['episode_number']:02d} '{ep['name']}' img={'YES' if ep['image'] else 'NO'}")
