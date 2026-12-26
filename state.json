@@ -33,8 +33,8 @@
       "last_content_id": 1090560679
     },
     "1790007924": {
-      "last_episode": 33,
-      "last_content_id": 1090560676
+      "last_episode": 34,
+      "last_content_id": 1090560742
     },
     "1790007916": {
       "last_episode": 20,
@@ -2303,9 +2303,9 @@
       ]
     },
     "Roadies Rebirth": {
-      "ep_id": 1641045714,
-      "bcast": 1798205400,
-      "date": "2026-12-25",
+      "ep_id": 1641045883,
+      "bcast": 1798291800,
+      "date": "2026-12-26",
       "sent_ids": [
         1641043483,
         1641043580,
@@ -2313,7 +2313,8 @@
         1641044349,
         1641045033,
         1641045152,
-        1641045714
+        1641045714,
+        1641045883
       ]
     },
     "Apsara": {
@@ -2496,7 +2497,7 @@
     "netflix_1772549",
     "netflix_1395907"
   ],
-  "yt_update_offset": 109405818,
+  "yt_update_offset": 109405819,
   "yt_intro": [
     "A1 ADVENTURE",
     "Samar Experiment",
