@@ -286,6 +286,32 @@ def _detect_channel_id(handle, state):
 # Video metadata: duration + description
 # ---------------------------------------------------------------------------
 
+def _api_duration(vid):
+    """YouTube Data API se duration (secrets me YT_API_KEY ho tabhi)."""
+    key = os.environ.get("YT_API_KEY", "")
+    if not key:
+        return 0
+    try:
+        r = requests.get("https://www.googleapis.com/youtube/v3/videos",
+                         params={"part": "contentDetails", "id": vid, "key": key},
+                         timeout=15)
+        iso = r.json()["items"][0]["contentDetails"]["duration"]
+        d, h, m, sec = (int(x or 0) for x in re.fullmatch(
+            r"P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?", iso).groups())
+        return d * 86400 + h * 3600 + m * 60 + sec
+    except Exception as e:
+        log.warning(f"[YOUTUBE] API duration {vid}: {type(e).__name__}")
+        return 0
+
+
+def _format_duration(secs):
+    if secs <= 0:
+        return ""
+    h, rem = divmod(secs, 3600)
+    mn, s = divmod(rem, 60)
+    return f"{h}:{mn:02d}:{s:02d}" if h else f"{mn}:{s:02d}"
+
+
 def _get_video_meta(vid):
     """
     Scrape YouTube watch page for duration and description.
@@ -299,7 +325,7 @@ def _get_video_meta(vid):
             headers={"User-Agent": BROWSER_UA},
             timeout=15)
         if not r.ok:
-            return "", ""
+            return _format_duration(_api_duration(vid)), ""
         text = r.text
 
         # Duration
@@ -310,10 +336,7 @@ def _get_video_meta(vid):
             m2 = re.search(r'"approxDurationMs"\s*:\s*"(\d+)"', text)
             secs = int(m2.group(1)) // 1000 if m2 else 0
 
-        if secs > 0:
-            h, rem = divmod(secs, 3600)
-            mn, s  = divmod(rem, 60)
-            duration_str = f"{h}:{mn:02d}:{s:02d}" if h else f"{mn}:{s:02d}"
+        duration_str = _format_duration(secs)
 
         # Description
         m3 = re.search(r'"shortDescription"\s*:\s*"(.*?)"(?=\s*,\s*"[a-z])', text, re.S)
@@ -329,6 +352,9 @@ def _get_video_meta(vid):
 
     except Exception as e:
         log.debug(f"Video meta {vid}: {e}")
+
+    if not duration_str:
+        duration_str = _format_duration(_api_duration(vid))
 
     return duration_str, desc_snippet
 
@@ -397,7 +423,7 @@ def _make_caption(ch, video, duration_str, desc_snippet):
         f"#NewVideo #DMT {hashtag} #YouTube\n",
         f"Channel: {ch['name']}",
         f"Title: {video['title']}",
-        f"Date: {date_str}",
+        f"Published: {date_str}",
     ]
     if duration_str:
         parts.append(f"Duration: {duration_str}")
