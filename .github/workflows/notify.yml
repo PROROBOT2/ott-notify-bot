@@ -22,6 +22,7 @@ jobs:
       TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
       TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
       YT_CHAT_ID: ${{ secrets.YT_CHAT_ID }}
+      YT_API_KEY: ${{ secrets.YT_API_KEY }}
       TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
     steps:
       - name: Checkout repo
