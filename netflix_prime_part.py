@@ -40,7 +40,7 @@ TV_SHOWS = [
      "link": "https://www.netflix.com/in/title/81737430",
      "time": "20:00",  # IST: is se pehle message nahi jayega
      "netflix_page": True,  # official 16:9 episode still (TMDB still / crisp Netflix HD)
-     "resend": "3"},   # latest dobara bhejna ho toh number badhao
+     "resend": "4"},   # latest dobara bhejna ho toh number badhao
     # "from" = is date se pehle ke episodes nahi aayenge
     {"name": "Lock Upp", "platform": "netflix", "from": "2027-01-01"},
     {"name": "Alliance", "platform": "prime", "from": "2027-01-01"},
@@ -307,13 +307,13 @@ def _image_size(data):
     return None, None
 
 
-def _is_clean_16x9(img_bytes, min_w=640):
-    """True only if image is crisp landscape (~16:9), never tiny/portrait/blurred-side."""
+def _is_clean_16x9(img_bytes, min_w=300):
+    """True only if image is landscape (~16:9), never portrait/square/tiny icon."""
     w, h = _image_size(img_bytes)
     if not w or not h:
         return True  # unknown format -> don't blindly drop
     ratio = w / h
-    return w >= min_w and 1.45 <= ratio <= 2.1
+    return w >= min_w and 1.35 <= ratio <= 2.2
 
 
 def _pick_best_netflix_img(chunk):
@@ -343,21 +343,35 @@ def _pick_best_netflix_img(chunk):
     return clean[-1] if clean else (html.unescape(imgs[-1]) if imgs else None)
 
 
+def _fetch_netflix_html(link):
+    """Fetch Netflix public title page; uses curl_cffi Chrome impersonation if available."""
+    hdrs = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                      "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+        "Accept-Language": "en-IN,en;q=0.9",
+    }
+    try:
+        from curl_cffi import requests as cffi_requests
+        r = cffi_requests.get(link, headers=hdrs, impersonate="chrome120", timeout=25)
+        if r.status_code == 200 and len(r.text) > 5000:
+            return r.text, r.status_code
+    except Exception:
+        pass
+    r = requests.get(link, timeout=25, headers=hdrs)
+    return r.text, r.status_code
+
+
 def _netflix_latest(link):
     """Netflix ke public title page se latest episode: season, number, title, HD still."""
     try:
-        r = requests.get(link, timeout=25, headers={
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                          "(KHTML, like Gecko) Chrome/126.0 Safari/537.36",
-            "Accept-Language": "en-IN,en;q=0.9"})
-        page = r.text
+        page, code = _fetch_netflix_html(link)
         found = list(re.finditer(r">\s*(\d{1,3})\.\s+([^<>]{3,200}?)\s*<", page))
         seasons = [int(x) for x in re.findall(r"Season (\d{1,2})\b", page)]
         if not found or not seasons:
-            _log(f"  [TV] Netflix page se episode nahi mila (HTTP {r.status_code})")
+            _log(f"  [TV] Netflix page se episode nahi mila (HTTP {code})")
             return None
         m = max(found, key=lambda x: int(x.group(1)))
-        chunk = page[max(0, m.start() - 3500):m.start()]
+        chunk = page[max(0, m.start() - 4000):m.start()]
         img_url = _pick_best_netflix_img(chunk)
         return {"season": max(seasons), "episode_number": int(m.group(1)),
                 "name": html.unescape(m.group(2)), "image": img_url}
@@ -403,7 +417,9 @@ def _run_shows(state):
                  and x["episode_number"] <= last["episode_number"]]
         aired = [x for x in aired if x["air_date"] >= show.get("from", "")]
         done = state.setdefault("tv_resend", {})
-        if show.get("resend") and done.get(name) != show["resend"]:
+        resending = bool(show.get("resend") and done.get(name) != show["resend"])
+        orig_prev = seen.get(name)
+        if resending:
             seen.pop(name, None)
         prev = seen.get(name)
         if prev:
@@ -420,6 +436,13 @@ def _run_shows(state):
             if same and same[0].get("still_path"):
                 page["still_path"] = same[0]["still_path"]
             new = [page] if [season, page["episode_number"]] != seen.get(name) else []
+        elif show.get("netflix_page") and orig_prev:
+            # Never downgrade/overwrite to an older TMDB episode when Netflix page fetch failed
+            cur_last = [last["season_number"], last["episode_number"]]
+            if cur_last < orig_prev:
+                _log(f"  [TV] {name}: Netflix page miss & TMDB ({cur_last}) < seen ({orig_prev}), skipping")
+                seen[name] = orig_prev
+                new = []
 
         for ep in new:
             if ep["air_date"] == today and "time" in show:
@@ -447,10 +470,10 @@ def _run_shows(state):
                 "<b>Show Link:</b>",
                 f"<code>{html.escape(link, quote=False)}</code>",
             ]
-            # Prefer official 16:9 HD episode still:
-            # 1) TMDB official episode still_path (/original/) — crispest 16:9, zero blur
-            # 2) Netflix page image (only if clean 16:9 landscape >= 640px wide)
-            # 3) TMDB landscape backdrop_path -> title poster fallback
+            # Prefer real episode still (NOT main red show poster!):
+            # 1) TMDB official episode still_path (/original/)
+            # 2) Netflix page episode still (landscape >= 300px wide)
+            # 3) For netflix_page shows, WAIT for next run instead of sending main red poster
             photo_bytes = None
             if ep.get("still_path"):
                 b = _fetch_image(f"{IMG_BASE}{ep['still_path']}")
@@ -461,10 +484,15 @@ def _run_shows(state):
                 b = _fetch_image(ep["image"])
                 if b and _is_clean_16x9(b):
                     photo_bytes = b
-                    _log(f"  [TV] {name}: using clean Netflix 16:9 episode still")
+                    _log(f"  [TV] {name}: using official Netflix episode still")
                 elif b:
                     w, h = _image_size(b)
-                    _log(f"  [TV] {name}: rejected bad-ratio/low-res Netflix img ({w}x{h})")
+                    _log(f"  [TV] {name}: rejected bad-ratio Netflix img ({w}x{h})")
+            if not photo_bytes and show.get("netflix_page"):
+                _log(f"  [TV] {name}: episode still abhi nahi mila — main show poster skip, next run me try karega")
+                if orig_prev:
+                    seen[name] = orig_prev
+                break
             if not photo_bytes:
                 fallback = (info.get("backdrop_path") or _title_poster("tv", match["id"])
                             or info.get("poster_path"))
