@@ -27,6 +27,12 @@ PROVIDERS = [
     {"key": "prime",   "name": "Amazon Prime Video", "provider_id": "119", "tag": "#PRIMEVIDEO"},
 ]
 
+# Netflix / Prime ke shows. Naya show = ek nayi line.
+# "name" TMDB jaisa hi English naam, "platform" = "netflix" ya "prime"
+TV_SHOWS = [
+    {"name": "Beast Games", "platform": "prime"},
+]
+
 LOOKBACK_DAYS = 90
 MAX_INITIAL   = 2   # On very first run per platform, send latest 2 movies
 MAX_PER_RUN   = 3   # Avoid spam on any single run
@@ -167,6 +173,70 @@ def _build_caption(prov, movie, details):
     return "\n".join(lines)
 
 
+def _tmdb_get(path, **params):
+    r = requests.get(f"{TMDB_BASE}{path}",
+                     params={"api_key": TMDB_API_KEY, **params}, timeout=20)
+    r.raise_for_status()
+    return r.json()
+
+
+def _run_shows(state):
+    """Har show ke naye episodes. Pehli baar sirf latest 1 episode."""
+    seen = state.setdefault("tv_seen", {})
+    today = _ist_now().date().isoformat()
+    sent = 0
+    for show in TV_SHOWS:
+        name = show["name"]
+        prov = next(p for p in PROVIDERS if p["key"] == show["platform"])
+        try:
+            results = _tmdb_get("/search/tv", query=name).get("results") or []
+            match = next((x for x in results
+                          if x.get("name", "").lower() == name.lower()), None)
+            if not match:
+                _log(f"  [TV] {name}: TMDB pe nahi mila (naam check karo)")
+                continue
+            info = _tmdb_get(f"/tv/{match['id']}")
+            last = info.get("last_episode_to_air")
+            if not last:
+                _log(f"  [TV] {name}: abhi koi episode nahi aaya")
+                continue
+            season = last["season_number"]
+            eps = _tmdb_get(f"/tv/{match['id']}/season/{season}").get("episodes") or []
+        except Exception as e:
+            _log(f"  [TV] {name}: TMDB err {type(e).__name__}")
+            continue
+
+        aired = [x for x in eps if x.get("air_date") and x["air_date"] <= today
+                 and x["episode_number"] <= last["episode_number"]]
+        prev = seen.get(name)
+        if prev:
+            new = [x for x in aired if [season, x["episode_number"]] > prev][:MAX_PER_RUN]
+        else:
+            new = aired[-1:]
+
+        for ep in new:
+            title = ep.get("name") or f"Episode {ep['episode_number']}"
+            lines = [
+                f"<b>#NewEpisode #DMT {prov['tag']} #Notification</b>",
+                "",
+                f"<b>Show Name: {html.escape(name, quote=False)}</b>",
+                f"<b>Platform: {prov['name']}</b>",
+                f"<b>Season {season}, Episode {ep['episode_number']}: {html.escape(title, quote=False)}</b>",
+                f"<b>Release Date: {_format_date(ep['air_date'])}</b>",
+            ]
+            runtime = _format_runtime(ep.get("runtime"))
+            if runtime:
+                lines.append(f"<b>Duration: {runtime}</b>")
+            img = ep.get("still_path") or info.get("backdrop_path")
+            if not _send("\n".join(lines), _fetch_image(f"{IMG_BASE}{img}" if img else None)):
+                _log(f"  [TV] FAILED: {name}")
+                break
+            seen[name] = [season, ep["episode_number"]]
+            sent += 1
+            _log(f"  [TV] SENT: {name} S{season}E{ep['episode_number']}")
+    return sent
+
+
 def run(state: dict):
     """Called by bot.py every run. Returns (ok_count, np_ok)."""
     if not TMDB_API_KEY:
@@ -176,7 +246,7 @@ def run(state: dict):
     today_ist = _ist_now().date()
     seen = list(state.get("tmdb_sent") or [])
     seen_set = set(seen)
-    ok_count = 0
+    ok_count = _run_shows(state)
     any_ok = False
 
     for prov in PROVIDERS:
