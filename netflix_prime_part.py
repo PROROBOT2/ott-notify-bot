@@ -41,7 +41,7 @@ TV_SHOWS = [
      "lang": "Hindi",
      "time": "20:00",  # IST: is se pehle message nahi jayega
      "netflix_page": True,  # DIRECT official Netflix page (NO TMDB!)
-     "resend": "5"},   # latest dobara bhejna ho toh number badhao
+     "resend": "6"},   # latest dobara bhejna ho toh number badhao
     # "from" = is date se pehle ke episodes nahi aayenge
     {"name": "Lock Upp", "platform": "netflix", "from": "2027-01-01"},
     {"name": "Alliance", "platform": "prime", "from": "2027-01-01"},
@@ -430,18 +430,23 @@ def _netflix_latest_from_json(page):
     best = None  # (season, ep_no, title, img_url)
 
     # Scan around every episode/seq/number marker (handles NESTED JSON objects!)
-    for m in re.finditer(r'"(?:episodeNumber|seq|episodeNum|episode_number)"\s*:\s*(\d{1,3})\b', dec):
+    markers = list(re.finditer(r'"(?:episodeNumber|seq|episodeNum|episode_number)"\s*:\s*(\d{1,3})\b', dec))
+    for i, m in enumerate(markers):
         ep_no = int(m.group(1))
         if ep_no <= 0 or ep_no > 200:
             continue
-        start = max(0, m.start() - 1200)
-        end = min(len(dec), m.end() + 2500)
+        # STRICT forward boundary: start AT current episode marker up to next episode marker
+        # (prevents Ep 13's title/poster from EVER leaking into Ep 14!)
+        prev_end = markers[i - 1].end() if i > 0 else 0
+        next_start = markers[i + 1].start() if i + 1 < len(markers) else len(dec)
+        start = m.start()
+        end = min(next_start, m.end() + 2500)
         win = dec[start:end]
 
-        # Find nearest episode title ("title":"..." or "name":"...")
+        # Find episode title inside THIS episode's own slice
         tm = (
-            re.search(r'"title"\s*:\s*"([^"]{2,200})"', win[max(0, m.start() - start - 500):m.end() - start + 800])
-            or re.search(r'"name"\s*:\s*"([^"]{2,200})"', win[max(0, m.start() - start - 500):m.end() - start + 800])
+            re.search(r'"title"\s*:\s*"([^"]{2,200})"', win)
+            or re.search(r'"name"\s*:\s*"([^"]{2,200})"', win)
         )
         if not tm:
             continue
@@ -449,29 +454,43 @@ def _netflix_latest_from_json(page):
         if not title or title.lower().startswith(("season ", "trailer", "teaser", "netflix", "the great indian kapil")):
             continue
 
-        # Must have a real episode still URL inside the same nested window
+        # Collect ALL clean official nflxso.net still URLs from THIS episode's own slice
         urls = re.findall(r'https://[^"\'\s\\<>]+nflxso\.net/[^"\'\s\\<>]+', win)
-        clean_urls = [
+        clean_urls = list(dict.fromkeys(
             u for u in urls
             if not any(bad in u.lower() for bad in ("logo", "avatar", "icon", "boxshot", "blur", "rating", "titlelogo"))
-        ]
+        ))
+        if not clean_urls:
+            # Some Netflix objects store the still right BEFORE the seq marker (still inside prev_end..m.start())
+            pre_win = dec[prev_end:m.start()]
+            pre_urls = re.findall(r'https://[^"\'\s\\<>]+nflxso\.net/[^"\'\s\\<>]+', pre_win)
+            clean_urls = list(dict.fromkeys(
+                u for u in pre_urls[-4:]
+                if not any(bad in u.lower() for bad in ("logo", "avatar", "icon", "boxshot", "blur", "rating", "titlelogo"))
+            ))
         if not clean_urls:
             continue
 
         def _url_score(u):
             wm = re.search(r"[/_](\d{3,4})[x_/]", u)
-            return int(wm.group(1)) if wm else 0
-        img_url = max(clean_urls, key=_url_score)
+            score = int(wm.group(1)) if wm else 500
+            if any(b in u.lower() for b in ("small", "thumb", "320", "240", "low")):
+                score -= 1000
+            if any(g in u.lower() for g in ("1920", "1280", "960", "large", "hd")):
+                score += 500
+            return score
+        clean_urls.sort(key=_url_score, reverse=True)
+        img_url = clean_urls[0]
 
         sm = re.search(r'"(?:seasonNumber|season)"\s*:\s*(\d{1,2})\b', win)
         s_no = int(sm.group(1)) if sm else default_season
 
-        cand = (s_no, ep_no, title, img_url)
+        cand = (s_no, ep_no, title, img_url, clean_urls)
         if best is None or (cand[0], cand[1]) > (best[0], best[1]):
             best = cand
 
     if best:
-        return {"season": best[0], "episode_number": best[1], "name": best[2], "image": best[3]}
+        return {"season": best[0], "episode_number": best[1], "name": best[2], "image": best[3], "images": best[4]}
     return None
 
 
@@ -560,15 +579,25 @@ def _run_direct_netflix_show(show, state, today):
         _log(f"  [TV] {name}: official Netflix episode still abhi nahi mili, next run me try karega")
         return 0
 
-    photo_bytes = _fetch_image(ep["image"])
+    # Download candidate episode stills & pick the highest-resolution clean 16:9 image
+    candidates = ep.get("images") or ([ep["image"]] if ep.get("image") else [])
+    photo_bytes, best_area, best_wh = None, 0, (None, None)
+    for url_cand in candidates[:5]:
+        b = _fetch_image(url_cand)
+        if not b:
+            continue
+        w, h = _image_size(b)
+        if not _is_clean_16x9(b):
+            _log(f"  [TV] {name}: skipped non-landscape Netflix img ({w}x{h})")
+            continue
+        area = (w or 0) * (h or 0)
+        if photo_bytes is None or area > best_area:
+            photo_bytes, best_area, best_wh = b, area, (w, h)
     if not photo_bytes:
-        _log(f"  [TV] {name}: Netflix episode image download fail")
+        _log(f"  [TV] {name}: Netflix episode image download fail / non-16:9")
         return 0
-    w, h = _image_size(photo_bytes)
-    _log(f"  [TV] {name}: downloaded Netflix still {w}x{h} ({len(photo_bytes)//1024}KB)")
-    if not _is_clean_16x9(photo_bytes):
-        _log(f"  [TV] {name}: rejected non-landscape Netflix img ({w}x{h})")
-        return 0
+    w, h = best_wh
+    _log(f"  [TV] {name}: selected BEST Netflix still {w}x{h} ({len(photo_bytes)//1024}KB) from {len(candidates)} candidate(s)")
 
     d = datetime.date.fromisoformat(today)
     language = show.get("lang", "Hindi")
