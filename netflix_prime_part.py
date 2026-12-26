@@ -417,8 +417,36 @@ def _netflix_latest_from_ld(page):
     return None
 
 
+def _enclosing_json_obj(text, pos, max_span=6000):
+    """Return the smallest balanced {...} substring enclosing text[pos]."""
+    n = len(text)
+    depth = 0
+    left = -1
+    for i in range(pos, max(-1, pos - max_span), -1):
+        ch = text[i]
+        if ch == "}":
+            depth += 1
+        elif ch == "{":
+            if depth == 0:
+                left = i
+                break
+            depth -= 1
+    if left < 0:
+        return None
+    depth = 0
+    for j in range(left, min(n, left + max_span * 2)):
+        ch = text[j]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[left:j + 1]
+    return None
+
+
 def _netflix_latest_from_json(page):
-    """Strategy 1: decode entire reactContext first, then parse nested episode objects."""
+    """Strategy 1: decode entire reactContext first, then parse each episode's OWN balanced JSON object."""
     dec = _decode_nf_text(page)
     seasons_found = [
         int(x) for grp in re.findall(
@@ -427,23 +455,20 @@ def _netflix_latest_from_json(page):
         ) for x in grp if x
     ]
     default_season = max(seasons_found) if seasons_found else 1
-    best = None  # (season, ep_no, title, img_url)
+    best = None  # (season, ep_no, title, img_url, clean_urls)
 
-    # Scan around every episode/seq/number marker (handles NESTED JSON objects!)
     markers = list(re.finditer(r'"(?:episodeNumber|seq|episodeNum|episode_number)"\s*:\s*(\d{1,3})\b', dec))
     for i, m in enumerate(markers):
         ep_no = int(m.group(1))
         if ep_no <= 0 or ep_no > 200:
             continue
-        # STRICT forward boundary: start AT current episode marker up to next episode marker
-        # (prevents Ep 13's title/poster from EVER leaking into Ep 14!)
-        prev_end = markers[i - 1].end() if i > 0 else 0
-        next_start = markers[i + 1].start() if i + 1 < len(markers) else len(dec)
-        start = m.start()
-        end = min(next_start, m.end() + 2500)
-        win = dec[start:end]
+        # Extract THIS episode's exact balanced {...} JSON object — handles title BEFORE or AFTER seq,
+        # nested stills/artwork, and NEVER leaks into Ep 13!
+        win = _enclosing_json_obj(dec, m.start())
+        if not win:
+            next_start = markers[i + 1].start() if i + 1 < len(markers) else len(dec)
+            win = dec[m.start():min(next_start, m.end() + 2500)]
 
-        # Find episode title inside THIS episode's own slice
         tm = (
             re.search(r'"title"\s*:\s*"([^"]{2,200})"', win)
             or re.search(r'"name"\s*:\s*"([^"]{2,200})"', win)
@@ -454,20 +479,11 @@ def _netflix_latest_from_json(page):
         if not title or title.lower().startswith(("season ", "trailer", "teaser", "netflix", "the great indian kapil")):
             continue
 
-        # Collect ALL clean official nflxso.net still URLs from THIS episode's own slice
         urls = re.findall(r'https://[^"\'\s\\<>]+nflxso\.net/[^"\'\s\\<>]+', win)
         clean_urls = list(dict.fromkeys(
             u for u in urls
             if not any(bad in u.lower() for bad in ("logo", "avatar", "icon", "boxshot", "blur", "rating", "titlelogo"))
         ))
-        if not clean_urls:
-            # Some Netflix objects store the still right BEFORE the seq marker (still inside prev_end..m.start())
-            pre_win = dec[prev_end:m.start()]
-            pre_urls = re.findall(r'https://[^"\'\s\\<>]+nflxso\.net/[^"\'\s\\<>]+', pre_win)
-            clean_urls = list(dict.fromkeys(
-                u for u in pre_urls[-4:]
-                if not any(bad in u.lower() for bad in ("logo", "avatar", "icon", "boxshot", "blur", "rating", "titlelogo"))
-            ))
         if not clean_urls:
             continue
 
@@ -543,9 +559,13 @@ def _netflix_latest(link):
 
         if not ep:
             dec = _decode_nf_text(page)
-            mk = re.search(r'sikandar|kapoor boys', dec, re.I)
-            snip = dec[max(0, mk.start() - 180):mk.end() + 300].replace("\n", " ") if mk else "no-title-hit"
-            _log(f"  [TV] Netflix parse miss (snip={snip})")
+            mk = list(re.finditer(r'"(?:episodeNumber|seq|episodeNum|episode_number)"\s*:\s*\d{1,3}\b', dec))
+            if mk:
+                hi = max(mk, key=lambda x: int(re.search(r"\d+", x.group(0)).group(0)))
+                snip = dec[max(0, hi.start() - 160):hi.end() + 260].replace("\n", " ")
+            else:
+                snip = f"no-seq-markers(len={len(dec)})"
+            _log(f"  [TV] Netflix parse miss (markers={len(mk)} snip={snip})")
             return None
 
         _log(f"  [TV] Netflix [{src}] matched S{ep['season']:02d}E{ep['episode_number']:02d} '{ep['name']}' img={'YES' if ep['image'] else 'NO'}")
