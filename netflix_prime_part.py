@@ -38,9 +38,10 @@ TV_SHOWS = [
     {"name": "Beast Games", "platform": "prime"},
     {"name": "The Great Indian Kapil Show", "platform": "netflix",
      "link": "https://www.netflix.com/in/title/81737430",
+     "lang": "Hindi",
      "time": "20:00",  # IST: is se pehle message nahi jayega
-     "netflix_page": True,  # official 16:9 episode still (TMDB still / crisp Netflix HD)
-     "resend": "4"},   # latest dobara bhejna ho toh number badhao
+     "netflix_page": True,  # DIRECT official Netflix page (NO TMDB!)
+     "resend": "5"},   # latest dobara bhejna ho toh number badhao
     # "from" = is date se pehle ke episodes nahi aayenge
     {"name": "Lock Upp", "platform": "netflix", "from": "2027-01-01"},
     {"name": "Alliance", "platform": "prime", "from": "2027-01-01"},
@@ -362,30 +363,99 @@ def _fetch_netflix_html(link):
 
 
 def _netflix_latest(link):
-    """Netflix ke public title page se latest episode: season, number, title, HD still."""
+    """DIRECT Netflix public title page se latest episode: season, number, title, official still (NO TMDB)."""
     try:
         page, code = _fetch_netflix_html(link)
-        found = list(re.finditer(r">\s*(\d{1,3})\.\s+([^<>]{3,200}?)\s*<", page))
-        seasons = [int(x) for x in re.findall(r"Season (\d{1,2})\b", page)]
-        if not found or not seasons:
-            _log(f"  [TV] Netflix page se episode nahi mila (HTTP {code})")
+        _log(f"  [TV] Netflix fetch HTTP {code}, len={len(page)}")
+        if code != 200 or len(page) < 2000:
             return None
+        found = list(re.finditer(r">\s*(\d{1,3})\.\s+([^<>]{3,200}?)\s*<", page))
+        seasons = [int(x) for x in re.findall(r"Season\s+(\d{1,2})\b", page)]
+        if not found:
+            _log("  [TV] Netflix page pe episode title pattern nahi mila")
+            return None
+        season_no = max(seasons) if seasons else 1
         m = max(found, key=lambda x: int(x.group(1)))
-        chunk = page[max(0, m.start() - 4000):m.start()]
+        chunk = page[max(0, m.start() - 6000):m.start() + 1000]
         img_url = _pick_best_netflix_img(chunk)
-        return {"season": max(seasons), "episode_number": int(m.group(1)),
+        _log(f"  [TV] Netflix matched S{season_no:02d}E{int(m.group(1)):02d} '{html.unescape(m.group(2))}' img={'YES' if img_url else 'NO'}")
+        return {"season": season_no, "episode_number": int(m.group(1)),
                 "name": html.unescape(m.group(2)), "image": img_url}
     except Exception as e:
-        _log(f"  [TV] Netflix page err: {type(e).__name__}")
+        _log(f"  [TV] Netflix page err: {type(e).__name__}: {e}")
         return None
 
 
+def _run_direct_netflix_show(show, state, today):
+    """100% direct Netflix official page tracker — ZERO TMDB/IMDb dependency."""
+    name = show["name"]
+    seen = state.setdefault("tv_seen", {})
+    done = state.setdefault("tv_resend", {})
+    if "time" in show and _ist_now().strftime("%H:%M") < show["time"]:
+        _log(f"  [TV] {name}: time {show['time']} IST se pehle hai, wait kar raha hai")
+        return 0
+
+    resending = bool(show.get("resend") and done.get(name) != show["resend"])
+    ep = _netflix_latest(show["link"])
+    if not ep:
+        return 0
+
+    season = ep["season"]
+    key = [season, ep["episode_number"]]
+    if not resending and key == seen.get(name):
+        _log(f"  [TV] {name}: S{season:02d}E{ep['episode_number']:02d} already sent")
+        return 0
+
+    if not ep.get("image"):
+        _log(f"  [TV] {name}: official Netflix episode still abhi nahi mili, next run me try karega")
+        return 0
+
+    photo_bytes = _fetch_image(ep["image"])
+    if not photo_bytes:
+        _log(f"  [TV] {name}: Netflix episode image download fail")
+        return 0
+    w, h = _image_size(photo_bytes)
+    _log(f"  [TV] {name}: downloaded Netflix still {w}x{h} ({len(photo_bytes)//1024}KB)")
+    if not _is_clean_16x9(photo_bytes):
+        _log(f"  [TV] {name}: rejected non-landscape Netflix img ({w}x{h})")
+        return 0
+
+    d = datetime.date.fromisoformat(today)
+    language = show.get("lang", "Hindi")
+    lines = [
+        "<b>#NewEpisode #Netflix #Notification</b>",
+        "",
+        f"<b>Show Name: {html.escape(name, quote=False)}</b>",
+        f"<b>Season Number: {season:02d}</b>",
+        f"<b>Episode Number: {ep['episode_number']:02d}</b>",
+        f"<b>Episode Title: {html.escape(ep['name'], quote=False)}</b>",
+        f"<b>Release Date: {d.day} {d.strftime('%B %Y')}</b>",
+        f"<b>Language: {html.escape(language, quote=False)}</b>",
+        "",
+        "<b>Show Link:</b>",
+        f"<code>{html.escape(show['link'], quote=False)}</code>",
+    ]
+    if not _send("\n".join(lines), photo_bytes):
+        _log(f"  [TV] FAILED: {name}")
+        return 0
+    seen[name] = key
+    if show.get("resend"):
+        done[name] = show["resend"]
+    _log(f"  [TV] SENT (DIRECT NETFLIX): {name} S{season:02d}E{ep['episode_number']:02d}")
+    return 1
+
+
 def _run_shows(state):
-    """Har show ke naye episodes. Pehli baar sirf latest 1 episode."""
+    """Har show ke naye episodes. netflix_page=True shows use ZERO TMDB."""
     seen = state.setdefault("tv_seen", {})
     today = _ist_now().date().isoformat()
     sent = 0
     for show in TV_SHOWS:
+        if show.get("netflix_page") and show.get("link"):
+            sent += _run_direct_netflix_show(show, state, today)
+            continue
+        if not TMDB_API_KEY:
+            continue
         name = show["name"]
         prov = next(p for p in PROVIDERS if p["key"] == show["platform"])
         try:
@@ -512,14 +582,14 @@ def _run_shows(state):
 
 def run(state: dict):
     """Called by bot.py every run. Returns (ok_count, np_ok)."""
+    ok_count = _run_shows(state)
     if not TMDB_API_KEY:
-        _log("== [NETFLIX/PRIME] TMDB_API_KEY set nahi hai, skip kar raha hai")
-        return 0, True
+        _log("== [NETFLIX/PRIME] TMDB_API_KEY set nahi hai, sirf direct Netflix shows chale")
+        return ok_count, True
 
     today_ist = _ist_now().date()
     seen = list(state.get("tmdb_sent") or [])
     seen_set = set(seen)
-    ok_count = _run_shows(state)
     any_ok = False
 
     for prov in PROVIDERS:
