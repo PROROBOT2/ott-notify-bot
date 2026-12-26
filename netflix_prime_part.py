@@ -37,7 +37,9 @@ TV_SHOWS = [
     {"name": "Beast Games", "platform": "prime"},
     {"name": "The Great Indian Kapil Show", "platform": "netflix",
      "link": "https://www.netflix.com/in/title/81737430",
-     "resend": "1"},   # latest dobara bhejna ho toh number badhao
+     "time": "20:00",  # IST: is se pehle message nahi jayega
+     "netflix_page": True,  # poster aur title Netflix page se
+     "resend": "2"},   # latest dobara bhejna ho toh number badhao
     # "from" = is date se pehle ke episodes nahi aayenge
     {"name": "Lock Upp", "platform": "netflix", "from": "2027-01-01"},
     {"name": "Alliance", "platform": "prime", "from": "2027-01-01"},
@@ -256,6 +258,32 @@ def _tmdb_get(path, **params):
     return r.json()
 
 
+def _netflix_latest(link):
+    """Netflix ke public title page se latest episode: season, number, title, photo."""
+    try:
+        r = requests.get(link, timeout=25, headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                          "(KHTML, like Gecko) Chrome/126.0 Safari/537.36",
+            "Accept-Language": "en-IN,en;q=0.9"})
+        page = r.text
+        found = list(re.finditer(r">\s*(\d{1,3})\.\s+([^<>]{3,200}?)\s*<", page))
+        seasons = [int(x) for x in re.findall(r"Season (\d{1,2})\b", page)]
+        if not found or not seasons:
+            _log(f"  [TV] Netflix page se episode nahi mila (HTTP {r.status_code})")
+            return None
+        m = max(found, key=lambda x: int(x.group(1)))
+        imgs = re.findall(r"""<img[^>]+src=["'](https://[^"']+nflxso\.net/[^"']+)""",
+                          page[max(0, m.start() - 3000):m.start()])
+        if not imgs:
+            _log("  [TV] Netflix page pe episode photo nahi mili")
+            return None
+        return {"season": max(seasons), "episode_number": int(m.group(1)),
+                "name": html.unescape(m.group(2)), "image": html.unescape(imgs[-1])}
+    except Exception as e:
+        _log(f"  [TV] Netflix page err: {type(e).__name__}")
+        return None
+
+
 def _run_shows(state):
     """Har show ke naye episodes. Pehli baar sirf latest 1 episode."""
     seen = state.setdefault("tv_seen", {})
@@ -301,24 +329,44 @@ def _run_shows(state):
         else:
             new = aired[:MAX_PER_RUN] if "from" in show else aired[-1:]
 
+        page = _netflix_latest(show["link"]) if show.get("netflix_page") else None
+        if page:
+            season = page["season"]
+            same = [x for x in aired if x["episode_number"] == page["episode_number"]
+                    and last["season_number"] == season]
+            page["air_date"] = same[0]["air_date"] if same else today
+            new = [page] if [season, page["episode_number"]] != seen.get(name) else []
+
         for ep in new:
+            if ep["air_date"] == today and "time" in show:
+                if _ist_now().strftime("%H:%M") < show["time"]:
+                    break
+                if not (ep.get("image") or ep.get("still_path")):
+                    _log(f"  [TV] {name}: episode poster abhi TMDB pe nahi, agle run me")
+                    break
             title = ep.get("name") or f"Episode {ep['episode_number']}"
+            tag = "#Netflix" if show["platform"] == "netflix" else "#PrimeVideo"
+            code = info.get("original_language", "")
+            language = {"hi": "Hindi", "en": "English", "ta": "Tamil", "te": "Telugu"}.get(code, code.upper())
+            d = datetime.date.fromisoformat(ep["air_date"])
+            link = show.get("link") or _watch_link(prov, "tv", match["id"], name)
             lines = [
-                f"<b>#NewEpisode #DMT {prov['tag']} #Notification</b>",
+                f"<b>#NewEpisode {tag} #Notification</b>",
                 "",
                 f"<b>Show Name: {html.escape(name, quote=False)}</b>",
-                f"<b>Platform: {prov['name']}</b>",
-                f"<b>Season {season}, Episode {ep['episode_number']}: {html.escape(title, quote=False)}</b>",
-                f"<b>Release Date: {_format_date(ep['air_date'])}</b>",
+                f"<b>Season Number: {season:02d}</b>",
+                f"<b>Episode Number: {ep['episode_number']:02d}</b>",
+                f"<b>Episode Title: {html.escape(title, quote=False)}</b>",
+                f"<b>Release Date: {d.day} {d.strftime('%B %Y')}</b>",
+                f"<b>Language: {language}</b>",
+                "",
+                "<b>Show Link:</b>",
+                f"<code>{html.escape(link, quote=False)}</code>",
             ]
-            runtime = _format_runtime(ep.get("runtime"))
-            if runtime:
-                lines.append(f"<b>Duration: {runtime}</b>")
-            link = show.get("link") or _watch_link(prov, "tv", match["id"], name)
-            lines += ["", "<b>Watch Link:</b>", f"<code>{html.escape(link, quote=False)}</code>"]
-            img = (_title_poster("tv", match["id"]) or info.get("poster_path")
-                   or ep.get("still_path") or info.get("backdrop_path"))
-            if not _send("\n".join(lines), _fetch_image(f"{IMG_BASE}{img}" if img else None)):
+            img = (ep.get("still_path") or _title_poster("tv", match["id"])
+                   or info.get("poster_path") or info.get("backdrop_path"))
+            photo = ep.get("image") or (f"{IMG_BASE}{img}" if img else None)
+            if not _send("\n".join(lines), _fetch_image(photo)):
                 _log(f"  [TV] FAILED: {name}")
                 break
             seen[name] = [season, ep["episode_number"]]
