@@ -375,38 +375,81 @@ def _decode_nf_text(text):
     return out
 
 
-def _netflix_latest_from_json(page):
-    """Strategy 1: parse official episode objects (with full-res nflxso.net stills) from embedded JSON."""
-    seasons_found = [int(x) for x in re.findall(r'"seasonNumber"\s*:\s*(\d{1,2})|"seq"\s*:\s*(\d{1,2})\s*,\s*"__typename"\s*:\s*"Season"|Season\s+(\d{1,2})\b', page) for x in x if x]
-    # Look for Netflix embedded script blocks containing episode data
-    best = None  # (season, ep_no, title, img_url)
-    for m_obj in re.finditer(r'\{[^{}]*"(?:__typename"\s*:\s*"Episode"|episodeNumber"\s*:\s*\d+|"seq"\s*:\s*\d+)[^{}]*\}', page):
-        blob = _decode_nf_text(m_obj.group(0))
-        if "nflxso.net" not in blob:
-            # Check a small surrounding window for adjacent stills/artwork object
-            win = _decode_nf_text(page[m_obj.start():min(len(page), m_obj.end() + 1800)])
-        else:
-            win = blob
+def _netflix_latest_from_ld(page):
+    """Strategy 0: parse official Netflix <script type='application/ld+json'> TVSeries."""
+    import json
+    best = None
+    for raw in re.findall(r'<script[^>]*type=["\']application/ld\+json["\'][^>]*>(.*?)</script>', page, re.S | re.I):
+        try:
+            data = json.loads(raw.strip())
+        except Exception:
+            continue
+        objs = data if isinstance(data, list) else [data]
+        for obj in objs:
+            if not isinstance(obj, dict):
+                continue
+            seasons = obj.get("containsSeason") or []
+            if isinstance(seasons, dict):
+                seasons = [seasons]
+            for s in seasons:
+                if not isinstance(s, dict):
+                    continue
+                s_no = int(s.get("seasonNumber") or 1)
+                eps = s.get("episode") or []
+                if isinstance(eps, dict):
+                    eps = [eps]
+                for ep in eps:
+                    if not isinstance(ep, dict):
+                        continue
+                    e_no = int(ep.get("episodeNumber") or 0)
+                    title = str(ep.get("name") or "").strip()
+                    img = ep.get("image") or ep.get("thumbnailUrl") or ep.get("thumbnailURL") or ""
+                    if isinstance(img, dict):
+                        img = img.get("url") or img.get("contentUrl") or ""
+                    if isinstance(img, list) and img:
+                        img = img[0]
+                    if e_no and title and isinstance(img, str) and "nflxso.net" in img:
+                        cand = (s_no, e_no, html.unescape(title), img)
+                        if best is None or (cand[0], cand[1]) > (best[0], best[1]):
+                            best = cand
+    if best:
+        return {"season": best[0], "episode_number": best[1], "name": best[2], "image": best[3]}
+    return None
 
-        em = re.search(r'"(?:episodeNumber|number|seq)"\s*:\s*(\d{1,3})\b', blob)
+
+def _netflix_latest_from_json(page):
+    """Strategy 1: decode entire reactContext first, then parse official episode objects."""
+    dec = _decode_nf_text(page)
+    seasons_found = [
+        int(x) for grp in re.findall(
+            r'"seasonNumber"\s*:\s*(\d{1,2})|"seq"\s*:\s*(\d{1,2})\s*,\s*"__typename"\s*:\s*"Season"|Season\s+(\d{1,2})\b',
+            dec,
+        ) for x in grp if x
+    ]
+    best = None  # (season, ep_no, title, img_url)
+    # Match Netflix episode objects using seq / episodeNumber / interestingMoment / stills
+    for m_obj in re.finditer(r'\{[^{}]{0,2000}"(?:episodeNumber|seq|number)"\s*:\s*\d{1,3}[^{}]{0,2000}\}', dec):
+        blob = m_obj.group(0)
+        if '"title"' not in blob:
+            continue
+        em = re.search(r'"(?:episodeNumber|seq|number)"\s*:\s*(\d{1,3})\b', blob)
         tm = re.search(r'"title"\s*:\s*"([^"]{2,200})"', blob)
         if not (em and tm):
             continue
         ep_no = int(em.group(1))
         title = html.unescape(tm.group(1)).strip()
-        if not title or title.lower().startswith(("season ", "trailer", "teaser")):
+        if not title or title.lower().startswith(("season ", "trailer", "teaser", "netflix")):
             continue
 
-        # Must have a real episode still URL nearby (skip logo/avatar/boxshot)
+        win = dec[m_obj.start():min(len(dec), m_obj.end() + 2500)]
         urls = re.findall(r'https://[^"\'\s\\<>]+nflxso\.net/[^"\'\s\\<>]+', win)
         clean_urls = [
             u for u in urls
-            if not any(bad in u.lower() for bad in ("logo", "avatar", "icon", "boxshot", "blur", "rating"))
+            if not any(bad in u.lower() for bad in ("logo", "avatar", "icon", "boxshot", "blur", "rating", "titlelogo"))
         ]
         if not clean_urls:
             continue
 
-        # Prefer largest explicit resolution in URL if present (e.g. 1280/1920/640)
         def _url_score(u):
             wm = re.search(r"[/_](\d{3,4})[x_/]", u)
             return int(wm.group(1)) if wm else 0
@@ -462,18 +505,21 @@ def _netflix_latest(link):
         if code != 200 or len(page) < 2000:
             return None
 
-        ep = _netflix_latest_from_json(page)
-        src = "JSON"
+        ep = _netflix_latest_from_ld(page)
+        src = "LD-JSON"
+        if not ep:
+            ep = _netflix_latest_from_json(page)
+            src = "JSON"
         if not ep:
             ep = _netflix_latest_from_dom(page)
             src = "DOM"
 
         if not ep:
-            has_react = "reactContext" in page
-            has_ld = "application/ld+json" in page
-            nflx_cnt = len(re.findall(r"nflxso\.net/", page))
-            ep_word = len(re.findall(r"episode-title|\"episodeNumber\"|\"__typename\":\"Episode\"", page, re.I))
-            _log(f"  [TV] Netflix parse miss (react={has_react} ld={has_ld} nflx_imgs={nflx_cnt} ep_hints={ep_word})")
+            dec = _decode_nf_text(page)
+            ld_raw = re.findall(r'<script[^>]*type=["\']application/ld\+json["\'][^>]*>(.*?)</script>', page, re.S | re.I)
+            ld_snip = (ld_raw[0].strip()[:260].replace("\n", " ")) if ld_raw else "none"
+            has_ep = len(re.findall(r'episode|kapoor|sikandar', dec, re.I))
+            _log(f"  [TV] Netflix parse miss (dec_ep_hits={has_ep} ld_sample={ld_snip})")
             return None
 
         _log(f"  [TV] Netflix [{src}] matched S{ep['season']:02d}E{ep['episode_number']:02d} '{ep['name']}' img={'YES' if ep['image'] else 'NO'}")
