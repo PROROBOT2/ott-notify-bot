@@ -9,7 +9,7 @@ Fixes in v3:
   5. Per-video tracking (not date-based)
 """
 
-import os, re, datetime, requests, logging
+import os, re, time, datetime, requests, logging
 import xml.etree.ElementTree as ET
 
 log = logging.getLogger(__name__)
@@ -94,7 +94,125 @@ YT_CHANNELS = [
         "handle":     "souravjvlogs",
         "hashtag":    "#SouravJoshiVlogs",
     },
+    {
+        "name":       "A1 ADVENTURE",
+        "handle":     "A1ADVENTURE",
+        "hashtag":    "#A1Adventure",
+    },
+    {
+        "name":       "Samar Experiment",
+        "handle":     "SamarExperiment",
+        "hashtag":    "#SamarExperiment",
+    },
+    {
+        "name":       "Ayush Bhandari",
+        "handle":     "AyushBhandari",
+        "hashtag":    "#AyushBhandari",
+    },
+    {
+        "name":       "Tech Bar",
+        "handle":     "TechBar",
+        "hashtag":    "#TechBar",
+    },
+    {
+        "name":       "CarryMinati",
+        "handle":     "CarryMinati",
+        "hashtag":    "#CarryMinati",
+    },
+    {
+        "name":       "Samay Raina",
+        "handle":     "SamayRainaOfficial",
+        "hashtag":    "#SamayRaina",
+    },
+    {
+        "name":       "Bobby Ustad",
+        "handle":     "BobbyUstad",
+        "hashtag":    "#BobbyUstad",
+    },
+    {
+        "name":       "Netflix India",
+        "handle":     "NetflixIndiaOfficial",
+        "hashtag":    "#NetflixIndia",
+    },
+    {
+        "name":       "Fukra Insaan",
+        "handle":     "FukraInsaan",
+        "hashtag":    "#FukraInsaan",
+    },
+    {
+        "name":       "Triggered Insaan",
+        "handle":     "triggeredinsaan",
+        "hashtag":    "#TriggeredInsaan",
+    },
+    {
+        "name":       "Professor Of How",
+        "handle":     "ProfessorOfHow",
+        "hashtag":    "#ProfessorOfHow",
+    },
+    {
+        "name":       "Dhruv Rathee",
+        "handle":     "dhruvrathee",
+        "hashtag":    "#DhruvRathee",
+    },
+    {
+        "name":       "Dimple Malhan Vlogs",
+        "handle":     "DimpleMalhanVlogs",
+        "hashtag":    "#DimpleMalhanVlogs",
+    },
+    {
+        "name":       "Tech Master",
+        "handle":     "techmasterhq",
+        "hashtag":    "#TechMaster",
+    },
+    {
+        "name":       "Next Univerz",
+        "handle":     "NextUniverz",
+        "hashtag":    "#NextUniverz",
+    },
+    {
+        "name":       "MrBeast",
+        "handle":     "MrBeast",
+        "hashtag":    "#MrBeast",
+    },
+    {
+        "name":       "Say Pranay",
+        "handle":     "saypranay",
+        "hashtag":    "#SayPranay",
+    },
+    {
+        "name":       "Counting Unique",
+        "handle":     "CountingUnique",
+        "hashtag":    "#CountingUnique",
+    },
+    {
+        "name":       "Aayush Sapra",
+        "handle":     "AayushSapra",
+        "hashtag":    "#AayushSapra",
+    },
+    {
+        "name":       "Aayush Sapra Daily",
+        "handle":     "AayushSapradaily",
+        "hashtag":    "#AayushSapraDaily",
+    },
+    {
+        "name":       "Master Wheels",
+        "handle":     "MasterWheelsAK",
+        "hashtag":    "#MasterWheels",
+    },
+    {
+        "name":       "Being Sarthak Vlogs",
+        "handle":     "BeingSarthakVlogs",
+        "hashtag":    "#BeingSarthakVlogs",
+    },
+    {
+        "name":       "Mayank Kaushik",
+        "handle":     "imayankkaushik",
+        "hashtag":    "#MayankKaushik",
+    },
 ]
+
+# Pehle wale 10 channels. Inke alawa har channel ki latest 1 video ek baar aayegi.
+OLD_CHANNELS = {c["name"] for c in YT_CHANNELS[:10]}
 
 # Max videos to send per channel per run (avoid spam)
 MAX_PER_RUN = 2
@@ -291,6 +409,34 @@ def _make_caption(ch, video, duration_str, desc_snippet):
 
 
 # ---------------------------------------------------------------------------
+# /channels command: YouTube channel me likho, agli run me list aayegi
+# ---------------------------------------------------------------------------
+
+def _handle_commands(state):
+    try:
+        r = requests.get(
+            f"https://api.telegram.org/bot{BOT_TOKEN}/getUpdates",
+            params={"offset": state.get("yt_update_offset", 0), "timeout": 0},
+            timeout=30)
+        updates = r.json().get("result", [])
+    except Exception as e:
+        log.warning(f"[YOUTUBE] getUpdates error: {type(e).__name__}")
+        return
+    asked = False
+    for u in updates:
+        state["yt_update_offset"] = u["update_id"] + 1
+        post = u.get("channel_post") or {}
+        chat = post.get("chat", {})
+        ours = CHANNEL_ID in (str(chat.get("id")), "@" + str(chat.get("username")))
+        words = (post.get("text") or "").split()
+        if ours and words and words[0].split("@")[0].lower() == "/channels":
+            asked = True
+    if asked:
+        lines = [f"{i}. {c['name']}" for i, c in enumerate(YT_CHANNELS, 1)]
+        _tg("sendMessage", text=f"Total YouTube channels: {len(YT_CHANNELS)}\n\n" + "\n".join(lines))
+
+
+# ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 
@@ -301,6 +447,8 @@ def run(state: dict):
 
     ok_count = 0
     yt_ok    = False
+
+    _handle_commands(state)
 
     log.info(f"[YOUTUBE] Checking {len(YT_CHANNELS)} channels...")
 
@@ -317,12 +465,24 @@ def run(state: dict):
             log.warning(f"[YOUTUBE] {name}: no channel ID, skipping")
             continue
 
-        # --- Naya channel: purani videos bina bheje "seen" mark karo ---
-        if name not in state["yt_sent"]:
-            old = _fetch_videos(ch_id)
-            if old:
-                state["yt_sent"][name] = [v["vid"] for v in old]
-                log.info(f"[YOUTUBE] {name}: naya channel, {len(old)} purani videos skip")
+        # --- Naya channel: sirf latest 1 video bhejo, baaki "seen" mark karo ---
+        intro = state.setdefault("yt_intro", [])
+        if name not in OLD_CHANNELS and name not in intro:
+            vids = _fetch_videos(ch_id)
+            if not vids:
+                continue
+            latest = vids[0]
+            duration_str, desc_snippet = _get_video_meta(latest["vid"])
+            caption = _make_caption(ch, latest, duration_str, desc_snippet)
+            if _send(YT_THUMB.format(vid=latest["vid"]), caption):
+                state["yt_sent"][name] = [v["vid"] for v in vids]
+                intro.append(name)
+                ok_count += 1
+                yt_ok = True
+                log.info(f"[YOUTUBE] ✅ SENT latest: {name}")
+            else:
+                log.error(f"[YOUTUBE] ❌ FAILED: {name}")
+            time.sleep(3)   # Telegram rate limit se bachne ke liye
             continue
 
         # --- Migration: old date-string → new list ---
