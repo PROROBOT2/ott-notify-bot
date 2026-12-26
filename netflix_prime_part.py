@@ -12,6 +12,7 @@ Fixes in v2:
 import os
 import re
 import html
+import struct
 import datetime
 import requests
 from urllib.parse import quote
@@ -38,8 +39,8 @@ TV_SHOWS = [
     {"name": "The Great Indian Kapil Show", "platform": "netflix",
      "link": "https://www.netflix.com/in/title/81737430",
      "time": "20:00",  # IST: is se pehle message nahi jayega
-     "netflix_page": True,  # poster aur title Netflix page se
-     "resend": "2"},   # latest dobara bhejna ho toh number badhao
+     "netflix_page": True,  # official 16:9 episode still (TMDB still / crisp Netflix HD)
+     "resend": "3"},   # latest dobara bhejna ho toh number badhao
     # "from" = is date se pehle ke episodes nahi aayenge
     {"name": "Lock Upp", "platform": "netflix", "from": "2027-01-01"},
     {"name": "Alliance", "platform": "prime", "from": "2027-01-01"},
@@ -258,8 +259,92 @@ def _tmdb_get(path, **params):
     return r.json()
 
 
+def _image_size(data):
+    """Pure-Python (width, height) reader for PNG / JPEG / WebP. Returns (None, None) if unknown."""
+    if not data or len(data) < 24:
+        return None, None
+    # PNG
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        w, h = struct.unpack(">II", data[16:24])
+        return w, h
+    # JPEG
+    if data[:2] == b"\xff\xd8":
+        i = 2
+        n = len(data)
+        while i + 9 < n:
+            if data[i] != 0xFF:
+                i += 1
+                continue
+            marker = data[i + 1]
+            if marker in (0xC0, 0xC1, 0xC2, 0xC3):
+                h, w = struct.unpack(">HH", data[i + 5:i + 9])
+                return w, h
+            if marker in (0xD8, 0xD9, 0x01) or (0xD0 <= marker <= 0xD7):
+                i += 2
+                continue
+            if i + 4 > n:
+                break
+            seg_len = struct.unpack(">H", data[i + 2:i + 4])[0]
+            if seg_len < 2:
+                break
+            i += 2 + seg_len
+        return None, None
+    # WebP
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP" and len(data) >= 30:
+        chunk = data[12:16]
+        if chunk == b"VP8X" and len(data) >= 30:
+            w = 1 + int.from_bytes(data[24:27], "little")
+            h = 1 + int.from_bytes(data[27:30], "little")
+            return w, h
+        if chunk == b"VP8 " and len(data) >= 30:
+            w, h = struct.unpack("<HH", data[26:30])
+            return w & 0x3FFF, h & 0x3FFF
+        if chunk == b"VP8L" and len(data) >= 25:
+            b0, b1, b2, b3 = data[21:25]
+            w = 1 + (((b1 & 0x3F) << 8) | b0)
+            h = 1 + (((b3 & 0x0F) << 10) | (b2 << 2) | ((b1 & 0xC0) >> 6))
+            return w, h
+    return None, None
+
+
+def _is_clean_16x9(img_bytes, min_w=640):
+    """True only if image is crisp landscape (~16:9), never tiny/portrait/blurred-side."""
+    w, h = _image_size(img_bytes)
+    if not w or not h:
+        return True  # unknown format -> don't blindly drop
+    ratio = w / h
+    return w >= min_w and 1.45 <= ratio <= 2.1
+
+
+def _pick_best_netflix_img(chunk):
+    """Pick the highest-res clean episode still URL from a Netflix episode HTML snippet."""
+    # Prefer srcset highest-width entry over small default src
+    best_url, best_w = None, 0
+    for srcset in re.findall(r'srcset=["\']([^"\']+)["\']', chunk, re.I):
+        for part in srcset.split(","):
+            tokens = part.strip().split()
+            if not tokens:
+                continue
+            u = html.unescape(tokens[0])
+            if "nflxso.net/" not in u or any(x in u.lower() for x in ("logo", "avatar", "blur", "icon")):
+                continue
+            wm = re.search(r"(\d+)w", tokens[1]) if len(tokens) > 1 else None
+            w = int(wm.group(1)) if wm else 0
+            if w >= best_w:
+                best_url, best_w = u, w
+    if best_url:
+        return best_url
+
+    imgs = re.findall(r'<img[^>]+src=["\'](https://[^"\']+nflxso\.net/[^"\']+)', chunk, re.I)
+    clean = [
+        html.unescape(u) for u in imgs
+        if not any(x in u.lower() for x in ("logo", "avatar", "blur", "icon"))
+    ]
+    return clean[-1] if clean else (html.unescape(imgs[-1]) if imgs else None)
+
+
 def _netflix_latest(link):
-    """Netflix ke public title page se latest episode: season, number, title, photo."""
+    """Netflix ke public title page se latest episode: season, number, title, HD still."""
     try:
         r = requests.get(link, timeout=25, headers={
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -272,13 +357,10 @@ def _netflix_latest(link):
             _log(f"  [TV] Netflix page se episode nahi mila (HTTP {r.status_code})")
             return None
         m = max(found, key=lambda x: int(x.group(1)))
-        imgs = re.findall(r"""<img[^>]+src=["'](https://[^"']+nflxso\.net/[^"']+)""",
-                          page[max(0, m.start() - 3000):m.start()])
-        if not imgs:
-            _log("  [TV] Netflix page pe episode photo nahi mili")
-            return None
+        chunk = page[max(0, m.start() - 3500):m.start()]
+        img_url = _pick_best_netflix_img(chunk)
         return {"season": max(seasons), "episode_number": int(m.group(1)),
-                "name": html.unescape(m.group(2)), "image": html.unescape(imgs[-1])}
+                "name": html.unescape(m.group(2)), "image": img_url}
     except Exception as e:
         _log(f"  [TV] Netflix page err: {type(e).__name__}")
         return None
@@ -335,6 +417,8 @@ def _run_shows(state):
             same = [x for x in aired if x["episode_number"] == page["episode_number"]
                     and last["season_number"] == season]
             page["air_date"] = same[0]["air_date"] if same else today
+            if same and same[0].get("still_path"):
+                page["still_path"] = same[0]["still_path"]
             new = [page] if [season, page["episode_number"]] != seen.get(name) else []
 
         for ep in new:
@@ -363,10 +447,31 @@ def _run_shows(state):
                 "<b>Show Link:</b>",
                 f"<code>{html.escape(link, quote=False)}</code>",
             ]
-            img = (ep.get("still_path") or _title_poster("tv", match["id"])
-                   or info.get("poster_path") or info.get("backdrop_path"))
-            photo = ep.get("image") or (f"{IMG_BASE}{img}" if img else None)
-            if not _send("\n".join(lines), _fetch_image(photo)):
+            # Prefer official 16:9 HD episode still:
+            # 1) TMDB official episode still_path (/original/) — crispest 16:9, zero blur
+            # 2) Netflix page image (only if clean 16:9 landscape >= 640px wide)
+            # 3) TMDB landscape backdrop_path -> title poster fallback
+            photo_bytes = None
+            if ep.get("still_path"):
+                b = _fetch_image(f"{IMG_BASE}{ep['still_path']}")
+                if b and _is_clean_16x9(b):
+                    photo_bytes = b
+                    _log(f"  [TV] {name}: using official TMDB 16:9 episode still")
+            if not photo_bytes and ep.get("image"):
+                b = _fetch_image(ep["image"])
+                if b and _is_clean_16x9(b):
+                    photo_bytes = b
+                    _log(f"  [TV] {name}: using clean Netflix 16:9 episode still")
+                elif b:
+                    w, h = _image_size(b)
+                    _log(f"  [TV] {name}: rejected bad-ratio/low-res Netflix img ({w}x{h})")
+            if not photo_bytes:
+                fallback = (info.get("backdrop_path") or _title_poster("tv", match["id"])
+                            or info.get("poster_path"))
+                if fallback:
+                    photo_bytes = _fetch_image(f"{IMG_BASE}{fallback}")
+                    _log(f"  [TV] {name}: using official TMDB landscape fallback")
+            if not _send("\n".join(lines), photo_bytes):
                 _log(f"  [TV] FAILED: {name}")
                 break
             seen[name] = [season, ep["episode_number"]]
