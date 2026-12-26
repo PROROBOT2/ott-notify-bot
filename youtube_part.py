@@ -15,7 +15,9 @@ import xml.etree.ElementTree as ET
 log = logging.getLogger(__name__)
 
 BOT_TOKEN  = os.environ.get("TG_BOT_TOKEN") or os.environ.get("BOT_TOKEN",  "")
-CHANNEL_ID = os.environ.get("TG_CHAT_ID")   or os.environ.get("CHANNEL_ID", "")
+# YouTube ka alag Telegram channel (YT_CHAT_ID). Set na ho toh purane channel me jayega.
+CHANNEL_ID = (os.environ.get("YT_CHAT_ID") or os.environ.get("TG_CHAT_ID")
+              or os.environ.get("CHANNEL_ID", ""))
 
 YT_RSS_BASE = "https://www.youtube.com/feeds/videos.xml?channel_id="
 YT_VIDEO    = "https://youtu.be/{vid}"
@@ -149,7 +151,9 @@ def _detect_channel_id(handle, state):
             f"https://www.youtube.com/@{handle}",
             headers={"User-Agent": BROWSER_UA},
             timeout=15)
-        m = re.search(r'"channelId"\s*:\s*"(UC[A-Za-z0-9_-]{20,})"', r.text)
+        # Pehle page ki apni ID dekho; "channelId" kisi aur channel ka bhi ho sakta hai
+        m = (re.search(r'"externalId"\s*:\s*"(UC[A-Za-z0-9_-]{22})"', r.text)
+             or re.search(r'<link rel="canonical" href="https://www\.youtube\.com/channel/(UC[A-Za-z0-9_-]{22})"', r.text))
         if m:
             ch_id = m.group(1)
             cache[handle] = ch_id
@@ -269,10 +273,10 @@ def _make_caption(ch, video, duration_str, desc_snippet):
     date_str = (video['pub_ist'].strftime("%d %B %Y")
                 if video['pub_ist'] else _ist_now().strftime("%d %B %Y"))
     url      = YT_VIDEO.format(vid=video['vid'])
-    hashtag  = ch.get("hashtag", "#YouTube")
+    hashtag  = ch.get("hashtag", "")
 
     parts = [
-        f"#NewVideo #DMT {hashtag} #Notification\n",
+        f"#NewVideo #DMT {hashtag} #YouTube\n",
         f"Channel: {ch['name']}",
         f"Title: {video['title']}",
         f"Date: {date_str}",
@@ -311,6 +315,14 @@ def run(state: dict):
             ch_id = _detect_channel_id(ch["handle"], state)
         if not ch_id:
             log.warning(f"[YOUTUBE] {name}: no channel ID, skipping")
+            continue
+
+        # --- Naya channel: purani videos bina bheje "seen" mark karo ---
+        if name not in state["yt_sent"]:
+            old = _fetch_videos(ch_id)
+            if old:
+                state["yt_sent"][name] = [v["vid"] for v in old]
+                log.info(f"[YOUTUBE] {name}: naya channel, {len(old)} purani videos skip")
             continue
 
         # --- Migration: old date-string → new list ---
