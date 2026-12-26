@@ -24,6 +24,7 @@ jobs:
       YT_CHAT_ID: ${{ secrets.YT_CHAT_ID }}
       YT_API_KEY: ${{ secrets.YT_API_KEY }}
       TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+      WATCHMODE_API_KEY: ${{ secrets.WATCHMODE_API_KEY }}
     steps:
       - name: Checkout repo
         uses: actions/checkout@v4
