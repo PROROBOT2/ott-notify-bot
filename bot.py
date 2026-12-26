@@ -383,7 +383,7 @@ def zee5_poster(e):
     url = e.get("image") or ""
     if not url:
         return None
-    url = url.replace("f_avif", "f_jpg").replace("w_438,h_254", "w_1000,h_562")
+    url = url.replace("f_avif", "f_jpg").replace("w_438,h_254", "w_1920,h_1080")
     return get_image(url)
 
 
@@ -524,7 +524,7 @@ def dangal_series_id(show, state, token):
 
 
 def dangal_poster(ep_id):
-    for w, h in ((1280, 720), (480, 270)):
+    for w, h in ((1920, 1080), (1280, 720), (480, 270)):
         try:
             r = requests.get(
                 DANGAL_IMG,
