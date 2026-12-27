@@ -363,7 +363,7 @@ def _fetch_netflix_html(link):
 
 
 def _decode_nf_text(text):
-    """Unescape \\xHH and \\uXXXX sequences commonly embedded in Netflix reactContext JS."""
+    """Unescape \\xHH, \\uXXXX, and escaped quotes inside Netflix reactContext JS."""
     def _hx(m):
         try:
             return chr(int(m.group(1), 16))
@@ -372,6 +372,7 @@ def _decode_nf_text(text):
     out = re.sub(r"\\x([0-9a-fA-F]{2})", _hx, text)
     out = out.replace(r"\/", "/").replace(r"\u002F", "/").replace(r"\u002f", "/")
     out = out.replace(r"\u0026", "&").replace(r"\u0027", "'").replace(r"\u0022", '"')
+    out = out.replace(r'\"', '"')
     return out
 
 
@@ -564,7 +565,11 @@ def _netflix_latest(link):
                 hi = max(mk, key=lambda x: int(re.search(r"\d+", x.group(0)).group(0)))
                 snip = dec[max(0, hi.start() - 160):hi.end() + 260].replace("\n", " ")
             else:
-                snip = f"no-seq-markers(len={len(dec)})"
+                em = re.search(r'episode["\']?\s*[:=>]', dec, re.I)
+                esnip = dec[max(0, em.start() - 80):em.end() + 180].replace("\n", " ") if em else "none"
+                alts = re.findall(r'<img[^>]+alt=["\']([^"\']{3,100})["\']', page)[:6]
+                imgs = re.findall(r'https://[^"\'\s\\<>]+nflxso\.net/[^"\'\s\\<>]+', dec)[:4]
+                snip = f"ep_ctx={esnip} | alts={alts} | imgs={imgs}"
             _log(f"  [TV] Netflix parse miss (markers={len(mk)} snip={snip})")
             return None
 
