@@ -2570,7 +2570,7 @@
     "netflix_1395907",
     "netflix_1202167"
   ],
-  "yt_update_offset": 109405824,
+  "yt_update_offset": 109405825,
   "yt_intro": [
     "A1 ADVENTURE",
     "Samar Experiment",
@@ -2597,16 +2597,17 @@
     "Mayank Kaushik"
   ],
   "tv_seen": {
-    "Beast Games": [
-      3,
-      5
-    ],
     "The Great Indian Kapil Show": [
       5,
       14
+    ],
+    "Beast Games": [
+      3,
+      5
     ]
   },
   "tv_resend": {
-    "The Great Indian Kapil Show": "8"
+    "The Great Indian Kapil Show": "8",
+    "Beast Games": "1"
   }
 }
