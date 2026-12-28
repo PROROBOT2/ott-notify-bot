@@ -35,7 +35,9 @@ PROVIDERS = [
 # Netflix / Prime ke shows. Naya show = ek nayi line.
 # "name" TMDB jaisa hi English naam, "platform" = "netflix" ya "prime"
 TV_SHOWS = [
-    {"name": "Beast Games", "platform": "prime"},
+    {"name": "Beast Games", "platform": "prime",
+     "send_all_season": 3,  # send ALL aired Season 3 episodes once with HD stills
+     "resend": "1"},        # bump to resend again
     {"name": "The Great Indian Kapil Show", "platform": "netflix",
      "link": "https://www.netflix.com/in/title/81737430",
      "lang": "Hindi",
@@ -772,26 +774,38 @@ def _run_shows(state):
                 continue
             info = _tmdb_get(f"/tv/{match['id']}")
             last = info.get("last_episode_to_air")
-            if not last:
+            if not last and not show.get("send_all_season"):
                 _log(f"  [TV] {name}: abhi koi episode nahi aaya")
                 continue
-            season = last["season_number"]
+            target_season = show.get("send_all_season")
+            done = state.setdefault("tv_resend", {})
+            resending = bool(show.get("resend") and done.get(name) != show["resend"])
+            if target_season and resending:
+                season = int(target_season)
+            else:
+                season = last["season_number"] if last else int(target_season)
             eps = _tmdb_get(f"/tv/{match['id']}/season/{season}").get("episodes") or []
         except Exception as e:
             _log(f"  [TV] {name}: TMDB err {type(e).__name__}")
             continue
 
-        aired = [x for x in eps if x.get("air_date") and x["air_date"] <= today
-                 and x["episode_number"] <= last["episode_number"]]
+        if target_season and resending:
+            aired = sorted(
+                (x for x in eps if x.get("air_date") and x["air_date"] <= today),
+                key=lambda x: x["episode_number"],
+            )
+        else:
+            aired = [x for x in eps if x.get("air_date") and x["air_date"] <= today
+                     and (not last or season != last["season_number"] or x["episode_number"] <= last["episode_number"])]
         aired = [x for x in aired if x["air_date"] >= show.get("from", "")]
-        done = state.setdefault("tv_resend", {})
-        resending = bool(show.get("resend") and done.get(name) != show["resend"])
         orig_prev = seen.get(name)
         if resending:
             seen.pop(name, None)
         prev = seen.get(name)
         if prev:
             new = [x for x in aired if [season, x["episode_number"]] > prev][:MAX_PER_RUN]
+        elif target_season and resending:
+            new = aired  # Send ALL aired episodes of requested season (E01..latest)
         else:
             new = aired[:MAX_PER_RUN] if "from" in show else aired[-1:]
 
