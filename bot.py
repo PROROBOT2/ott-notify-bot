@@ -4,6 +4,8 @@ import json
 import os
 import re
 import sys
+import threading
+import concurrent.futures
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote, urlparse
 
@@ -604,16 +606,102 @@ def save_state(state):
 # =================================================================
 # PROCESS
 # =================================================================
+_state_lock = threading.Lock()
+
+
+def _safe_save(state):
+    with _state_lock:
+        save_state(state)
+
+
+def _send_and_pin_alert(issues, state):
+    """Send ONE clean warning inside the channel and auto-pin it (silent, no spam)."""
+    sig = "|".join(sorted(issues))
+    if not issues:
+        # Everything healthy again -> unpin old alert if present
+        old_id = state.pop("alert_msg_id", None)
+        state.pop("alert_sig", None)
+        if old_id:
+            try:
+                requests.post(
+                    f"https://api.telegram.org/bot{TOKEN}/unpinChatMessage",
+                    data={"chat_id": CHAT_ID, "message_id": old_id},
+                    timeout=15,
+                )
+                print("  [ALERT] Recovered — old pinned alert unpinned")
+            except Exception as e:
+                print("  [ALERT] unpin err:", e)
+        return
+
+    if state.get("alert_sig") == sig:
+        return  # Same issue already pinned — don't spam every run
+
+    # Unpin previous alert before pinning updated one
+    old_id = state.get("alert_msg_id")
+    if old_id:
+        try:
+            requests.post(
+                f"https://api.telegram.org/bot{TOKEN}/unpinChatMessage",
+                data={"chat_id": CHAT_ID, "message_id": old_id},
+                timeout=15,
+            )
+        except Exception:
+            pass
+
+    when = datetime.now(IST).strftime("%d %B %Y, %I:%M %p IST")
+    lines = [
+        "<b>⚠️ #StatusAlert #Notification</b>",
+        "",
+        "<b>Kuch OTT source check fail hua hai:</b>",
+    ]
+    for item in issues:
+        lines.append(f"<b>• {html.escape(item, quote=False)}</b>")
+    lines += [
+        "",
+        f"<b>Time: {when}</b>",
+        "<b>(Auto-unpin ho jayega jab normal ho jayega)</b>",
+    ]
+    try:
+        r = requests.post(
+            f"https://api.telegram.org/bot{TOKEN}/sendMessage",
+            data={
+                "chat_id": CHAT_ID,
+                "text": "\n".join(lines),
+                "parse_mode": "HTML",
+                "disable_notification": True,
+            },
+            timeout=20,
+        )
+        if r.ok:
+            msg_id = (r.json().get("result") or {}).get("message_id")
+            state["alert_sig"] = sig
+            if msg_id:
+                state["alert_msg_id"] = msg_id
+                pr = requests.post(
+                    f"https://api.telegram.org/bot{TOKEN}/pinChatMessage",
+                    data={
+                        "chat_id": CHAT_ID,
+                        "message_id": msg_id,
+                        "disable_notification": True,
+                    },
+                    timeout=15,
+                )
+                print("  [ALERT] Sent & pin status:", pr.status_code)
+    except Exception as e:
+        print("  [ALERT] send/pin err:", e)
+
+
 def process_show(show, state, now):
     eps = fetch_episodes(show)
     if not eps:
-        print("  Koi episode nahi mila (naam/ID check karo)")
+        print(f"  [{show['name']}] Koi episode nahi mila (naam/ID check karo)")
         return False
     live = [m for m in eps if avail_time(m) <= now]
-    print(f"  Latest on API: {eps[0]['episodeNumber']} | Live abhi: "
+    print(f"  [{show['name']}] Latest on API: {eps[0]['episodeNumber']} | Live: "
           f"{[m['episodeNumber'] for m in live][:3]}")
 
-    rec = state["shows"].get(str(show["id"]), {})
+    with _state_lock:
+        rec = state["shows"].get(str(show["id"]), {})
     last = rec.get("last_episode")
     if last is None:
         pending = live[:1]
@@ -621,16 +709,17 @@ def process_show(show, state, now):
         pending = sorted((m for m in live if int(m["episodeNumber"]) > last),
                          key=lambda m: int(m["episodeNumber"]))
     if not pending:
-        print("  Naya kuch nahi")
+        print(f"  [{show['name']}] Naya kuch nahi")
         return True
 
     for m in pending:
         if send_telegram(show, m):
-            state["shows"][str(show["id"])] = {
-                "last_episode": int(m["episodeNumber"]),
-                "last_content_id": m["contentId"],
-            }
-            save_state(state)
+            with _state_lock:
+                state["shows"][str(show["id"])] = {
+                    "last_episode": int(m["episodeNumber"]),
+                    "last_content_id": m["contentId"],
+                }
+                save_state(state)
         else:
             return False
     return True
@@ -639,11 +728,12 @@ def process_show(show, state, now):
 def process_zee5_show(show, state):
     eps = fetch_zee5_episodes(show)
     if not eps:
-        print("  Koi episode nahi mila (page ya JSON-LD check karo)")
+        print(f"  [ZEE5] {show['name']}: Koi episode nahi mila")
         return False
-    print(f"  Page pe latest: {eps[0]['title']} | total list: {len(eps)}")
+    print(f"  [ZEE5] {show['name']}: latest '{eps[0]['title']}' | total: {len(eps)}")
 
-    rec = state["zee5"].get(show["id"])
+    with _state_lock:
+        rec = state["zee5"].get(show["id"])
     if rec is None:
         seen = [e["id"] for e in eps[1:]]
         pending = eps[:1]
@@ -652,7 +742,7 @@ def process_zee5_show(show, state):
         pending = [e for e in reversed(eps) if e["id"] not in seen]
 
     if not pending:
-        print("  Naya kuch nahi")
+        print(f"  [ZEE5] {show['name']}: Naya kuch nahi")
         return True
 
     for e in pending:
@@ -660,8 +750,9 @@ def process_zee5_show(show, state):
             print("  (ZEE5 JSON-LD me season/episode number nahi mila, keys:", e.get("keys"), ")")
         if send_tg(zee5_caption(show, e), zee5_poster(e)):
             seen.append(e["id"])
-            state["zee5"][show["id"]] = {"seen": seen[-300:]}
-            save_state(state)
+            with _state_lock:
+                state["zee5"][show["id"]] = {"seen": seen[-300:]}
+                save_state(state)
         else:
             return False
     return True
@@ -671,13 +762,14 @@ def process_dangal_show(show, state, token):
     series_id = dangal_series_id(show, state, token)
     eps = dangal_latest_episodes(series_id, token)
     if not eps:
-        print(f"  Koi episode nahi mila (series_id {series_id})")
+        print(f"  [DANGAL] {show['name']}: Koi episode nahi mila (series_id {series_id})")
         return False
     show = {**show, "name": show.get("name") or eps[-1].get("seriesTitle") or "Dangal Play Show"}
-    print(f"  series_id {series_id} | Latest on API: {eps[-1]['title']} | released: {len(eps)}")
+    print(f"  [DANGAL] {show['name']}: latest {eps[-1]['title']} | released: {len(eps)}")
 
     key = str(series_id)
-    rec = state["dangal"].get(key)
+    with _state_lock:
+        rec = state["dangal"].get(key)
     if rec is None:
         pending = eps[-1:]
     else:
@@ -685,13 +777,14 @@ def process_dangal_show(show, state, token):
         pending = [e for e in eps if int(e["id"]) > last]
 
     if not pending:
-        print("  Naya kuch nahi")
+        print(f"  [DANGAL] {show['name']}: Naya kuch nahi")
         return True
 
     for e in pending:
         if send_tg(dangal_caption(show, e), dangal_poster(e["id"])):
-            state["dangal"][key] = {"last_id": int(e["id"])}
-            save_state(state)
+            with _state_lock:
+                state["dangal"][key] = {"last_id": int(e["id"])}
+                save_state(state)
         else:
             return False
     return True
@@ -707,27 +800,35 @@ def main():
     ok = 0
     sony_ok = zee_ok = dang_ok = hs_ok = yt_ok = sn_ok = 0
 
-    # --- SonyLIV ---
-    for show in SHOWS:
-        print(f"== {show['name']}")
+    # --- SonyLIV (safe parallel: 4 workers) ---
+    print(f"== [SONYLIV] Checking {len(SHOWS)} shows (parallel)...")
+    def _run_sony(show):
         try:
-            if process_show(show, state, now):
+            return process_show(show, state, now)
+        except Exception as e:
+            print(f"  [SONYLIV] {show['name']} ERROR:", e)
+            return False
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
+        for res in ex.map(_run_sony, SHOWS):
+            if res:
                 ok += 1
                 sony_ok += 1
-        except Exception as e:
-            print("  ERROR:", e)
 
-    # --- ZEE5 ---
-    for show in ZEE5_SHOWS:
-        print(f"== [ZEE5] {show['name']}")
+    # --- ZEE5 (gentle parallel: 2 workers to avoid Akamai blocks) ---
+    print(f"== [ZEE5] Checking {len(ZEE5_SHOWS)} shows (gentle parallel)...")
+    def _run_zee5(show):
         try:
-            if process_zee5_show(show, state):
+            return process_zee5_show(show, state)
+        except Exception as e:
+            print(f"  [ZEE5] {show['name']} ERROR:", e)
+            return False
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
+        for res in ex.map(_run_zee5, ZEE5_SHOWS):
+            if res:
                 ok += 1
                 zee_ok += 1
-        except Exception as e:
-            print("  ERROR:", e)
 
-    # --- Dangal Play ---
+    # --- Dangal Play (safe parallel: 4 workers) ---
     if DANGAL_SHOWS:
         if not HAS_CRYPTO:
             print("== [DANGAL] 'cryptography' install nahi hai, Dangal skip "
@@ -739,20 +840,24 @@ def main():
             except Exception as e:
                 print("== [DANGAL] token ERROR:", e)
             if dangal_token:
-                for show in DANGAL_SHOWS:
-                    print(f"== [DANGAL] {show['name']}")
+                print(f"== [DANGAL] Checking {len(DANGAL_SHOWS)} shows (parallel)...")
+                def _run_dangal(show):
                     try:
-                        if process_dangal_show(show, state, dangal_token):
+                        return process_dangal_show(show, state, dangal_token)
+                    except Exception as e:
+                        print(f"  [DANGAL] {show['name']} ERROR:", e)
+                        return False
+                with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
+                    for res in ex.map(_run_dangal, DANGAL_SHOWS):
+                        if res:
                             ok += 1
                             dang_ok += 1
-                    except Exception as e:
-                        print("  ERROR:", e)
 
     # --- JioHotstar ---
     try:
         import hotstar_part
         hotstar_part.init(
-            send_tg=send_tg, get_image=get_image, save_state=save_state, IST=IST,
+            send_tg=send_tg, get_image=get_image, save_state=_safe_save, IST=IST,
             HAS_CURL_CFFI=HAS_CURL_CFFI, cffi_requests=globals().get("cffi_requests"),
         )
         h_ok, hs_ok = hotstar_part.run(state)
@@ -780,7 +885,7 @@ def main():
     np_ok = False
     try:
         import netflix_prime_part
-        netflix_prime_part.init(send_tg=send_tg, save_state=save_state)
+        netflix_prime_part.init(send_tg=send_tg, save_state=_safe_save)
         n_ok, np_ok = netflix_prime_part.run(state)
         ok += n_ok
     except Exception as e:
@@ -796,7 +901,19 @@ def main():
     print(f"SunNXT  : {'theek chala' if sn_ok else 'NAHI chala / koi episode nahi'}")
     print(f"NF/Prime: {'theek chala' if np_ok else 'NAHI chala / skip'}")
 
-    save_state(state)
+    # --- Auto Pinned Channel Status Alert (no personal DM, no spam) ---
+    issues = []
+    if SHOWS and sony_ok == 0:
+        issues.append("SonyLIV down / blocked")
+    if ZEE5_SHOWS and zee_ok == 0:
+        issues.append("ZEE5 down / Akamai block")
+    if DANGAL_SHOWS and HAS_CRYPTO and dang_ok == 0:
+        issues.append("Dangal Play down / token error")
+    if not hs_ok:
+        issues.append("JioHotstar blocked / timeout")
+    _send_and_pin_alert(issues, state)
+
+    _safe_save(state)
     if ok == 0:
         print("Koi bhi show kaam nahi kiya")
         sys.exit(1)
