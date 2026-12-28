@@ -40,8 +40,8 @@ TV_SHOWS = [
      "link": "https://www.netflix.com/in/title/81737430",
      "lang": "Hindi",
      "time": "20:00",  # IST: is se pehle message nahi jayega
-     "netflix_page": True,  # DIRECT official Netflix page + HD still upgrade
-     "resend": "7"},   # latest dobara bhejna ho toh number badhao
+     "netflix_page": True,  # Netflix SSR first, then exact-episode Full-HD TMDB still_path
+     "resend": "8"},   # latest dobara bhejna ho toh number badhao
     # "from" = is date se pehle ke episodes nahi aayenge
     {"name": "Lock Upp", "platform": "netflix", "from": "2027-01-01"},
     {"name": "Alliance", "platform": "prime", "from": "2027-01-01"},
@@ -618,8 +618,44 @@ def _tmdb_exact_episode_still(show_name, season_no, ep_no):
     return None
 
 
+def _tmdb_latest_episode_with_still(show_name, min_seen=None):
+    """Fetch the latest episode + official /original/ still_path (NEVER main show backdrop!)."""
+    if not TMDB_API_KEY:
+        return None
+    try:
+        results = _tmdb_get("/search/tv", query=show_name).get("results") or []
+        want = show_name.lower()
+        found = [x for x in results if x.get("name", "").lower() == want]
+        if not found:
+            return None
+        match = max(found, key=lambda x: (x.get("original_language") == "hi", x.get("first_air_date") or ""))
+        info = _tmdb_get(f"/tv/{match['id']}")
+        last = info.get("last_episode_to_air")
+        if not last:
+            return None
+        season = last["season_number"]
+        ep_no = last["episode_number"]
+        if min_seen and [season, ep_no] < min_seen:
+            _log(f"  [TV] {show_name}: TMDB latest S{season:02d}E{ep_no:02d} < seen {min_seen}, skipping")
+            return None
+        ep_data = _tmdb_get(f"/tv/{match['id']}/season/{season}/episode/{ep_no}")
+        still_path = ep_data.get("still_path")
+        return {
+            "season": season,
+            "episode_number": ep_no,
+            "name": ep_data.get("name") or last.get("name") or f"Episode {ep_no}",
+            "air_date": ep_data.get("air_date") or last.get("air_date") or _ist_now().date().isoformat(),
+            "image": f"{IMG_BASE}{still_path}" if still_path else None,
+            "images": [f"{IMG_BASE}{still_path}"] if still_path else [],
+            "source": "tmdb-hd",
+        }
+    except Exception as e:
+        _log(f"  [TV] {show_name}: TMDB HD fallback err: {type(e).__name__}")
+        return None
+
+
 def _run_direct_netflix_show(show, state, today):
-    """100% direct Netflix official page tracker — ZERO TMDB/IMDb dependency."""
+    """Netflix direct SSR first; if Netflix serves SPA shell (markers=0), use exact-episode Full-HD still_path."""
     name = show["name"]
     seen = state.setdefault("tv_seen", {})
     done = state.setdefault("tv_resend", {})
@@ -630,7 +666,11 @@ def _run_direct_netflix_show(show, state, today):
     resending = bool(show.get("resend") and done.get(name) != show["resend"])
     ep = _netflix_latest(show["link"])
     if not ep:
-        return 0
+        # Automatic fallback when Netflix US runner returns JS SPA shell (markers=0)
+        ep = _tmdb_latest_episode_with_still(name, min_seen=seen.get(name))
+        if not ep:
+            return 0
+        _log(f"  [TV] {name}: using TMDB exact episode S{ep['season']:02d}E{ep['episode_number']:02d} '{ep['name']}' still={'YES' if ep['image'] else 'NO'}")
 
     season = ep["season"]
     key = [season, ep["episode_number"]]
@@ -639,7 +679,7 @@ def _run_direct_netflix_show(show, state, today):
         return 0
 
     if not ep.get("image"):
-        _log(f"  [TV] {name}: official Netflix episode still abhi nahi mili, next run me try karega")
+        _log(f"  [TV] {name}: official episode still abhi nahi mili (main red poster skip), next run me try karega")
         return 0
 
     # Download candidate episode stills (plus HD URL variants) & pick the largest clean 16:9 image
@@ -678,7 +718,7 @@ def _run_direct_netflix_show(show, state, today):
     w, h = best_wh
     _log(f"  [TV] {name}: selected BEST still {w}x{h} ({len(photo_bytes)//1024}KB) url={best_url[:90]}")
 
-    d = datetime.date.fromisoformat(today)
+    d = datetime.date.fromisoformat(ep.get("air_date") or today)
     language = show.get("lang", "Hindi")
     lines = [
         "<b>#NewEpisode #Netflix #Notification</b>",
