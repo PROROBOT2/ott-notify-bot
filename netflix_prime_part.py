@@ -36,8 +36,10 @@ PROVIDERS = [
 # "name" TMDB jaisa hi English naam, "platform" = "netflix" ya "prime"
 TV_SHOWS = [
     {"name": "Beast Games", "platform": "prime",
-     "send_all_season": 3,  # send ALL aired Season 3 episodes once with HD stills
-     "resend": "1"},        # bump to resend again
+     "link": "https://www.primevideo.com/detail/0P3CYGEBRJPVPXCBTT883N9SV8",
+     "lang": "English",
+     "prime_page": True,    # Direct Prime Video page first, TMDB safety fallback
+     "resend": "2"},        # sends latest 1 episode once on next run; bump to resend again
     {"name": "The Great Indian Kapil Show", "platform": "netflix",
      "link": "https://www.netflix.com/in/title/81737430",
      "lang": "Hindi",
@@ -745,8 +747,97 @@ def _run_direct_netflix_show(show, state, today):
     return 1
 
 
+def _clean_amazon_hd_url(url):
+    """Upgrade small Amazon/Prime CDN thumbnails to clean full-res ._V1_.jpg."""
+    if not url:
+        return url
+    u = html.unescape(url).replace("\\/", "/")
+    if "media-amazon.com/" in u or "ssl-images-amazon.com/" in u:
+        u = re.sub(r"\._V1_.*?\.(jpg|jpeg|png|webp)$", r"._V1_.\1", u, flags=re.I)
+    return u
+
+
+def _prime_latest(link):
+    """DIRECT Prime Video detail page parser: returns latest episode dict or None."""
+    try:
+        page, code = _fetch_netflix_html(link)
+        _log(f"  [TV] Prime fetch HTTP {code}, len={len(page)}")
+        if code != 200 or len(page) < 3000:
+            return None
+
+        # Strategy 0: application/ld+json TVSeries
+        import json
+        best = None
+        for raw in re.findall(r'<script[^>]*type=["\']application/ld\+json["\'][^>]*>(.*?)</script>', page, re.S | re.I):
+            try:
+                data = json.loads(raw.strip())
+            except Exception:
+                continue
+            objs = data if isinstance(data, list) else [data]
+            for obj in objs:
+                if not isinstance(obj, dict):
+                    continue
+                seasons = obj.get("containsSeason") or []
+                if isinstance(seasons, dict):
+                    seasons = [seasons]
+                for s in seasons:
+                    if not isinstance(s, dict):
+                        continue
+                    s_no = int(s.get("seasonNumber") or 1)
+                    eps = s.get("episode") or []
+                    if isinstance(eps, dict):
+                        eps = [eps]
+                    for ep in eps:
+                        if not isinstance(ep, dict):
+                            continue
+                        e_no = int(ep.get("episodeNumber") or 0)
+                        title = str(ep.get("name") or "").strip()
+                        img = ep.get("image") or ep.get("thumbnailUrl") or ""
+                        if isinstance(img, dict):
+                            img = img.get("url") or img.get("contentUrl") or ""
+                        if e_no and title:
+                            cand = (s_no, e_no, html.unescape(title), _clean_amazon_hd_url(img) if isinstance(img, str) else None)
+                            if best is None or (cand[0], cand[1]) > (best[0], best[1]):
+                                best = cand
+        if best:
+            _log(f"  [TV] Prime [LD-JSON] matched S{best[0]:02d}E{best[1]:02d} '{best[2]}'")
+            return {"season": best[0], "episode_number": best[1], "name": best[2], "image": best[3]}
+
+        # Strategy 1: embedded JSON episode objects with Amazon CDN still
+        dec = _decode_nf_text(page)
+        seasons_found = [int(x) for x in re.findall(r'"seasonNumber"\s*:\s*(\d{1,2})\b', dec)]
+        default_season = max(seasons_found) if seasons_found else 1
+        for m in re.finditer(r'"episodeNumber"\s*:\s*(\d{1,3})\b', dec):
+            ep_no = int(m.group(1))
+            if ep_no <= 0 or ep_no > 200:
+                continue
+            win = _enclosing_json_obj(dec, m.start()) or dec[max(0, m.start() - 500):min(len(dec), m.end() + 1800)]
+            tm = re.search(r'"(?:title|name)"\s*:\s*"([^"]{2,200})"', win)
+            if not tm:
+                continue
+            title = html.unescape(tm.group(1)).strip()
+            urls = re.findall(r'https://[^"\'\s\\<>]*(?:media-amazon|ssl-images-amazon)\.com/[^"\'\s\\<>]+\.(?:jpg|jpeg|png|webp)', win, re.I)
+            img_url = _clean_amazon_hd_url(urls[0]) if urls else None
+            sm = re.search(r'"seasonNumber"\s*:\s*(\d{1,2})\b', win)
+            s_no = int(sm.group(1)) if sm else default_season
+            if img_url:
+                cand = (s_no, ep_no, title, img_url)
+                if best is None or (cand[0], cand[1]) > (best[0], best[1]):
+                    best = cand
+        if best:
+            _log(f"  [TV] Prime [JSON] matched S{best[0]:02d}E{best[1]:02d} '{best[2]}'")
+            return {"season": best[0], "episode_number": best[1], "name": best[2], "image": best[3]}
+
+        has_captcha = any(k in page.lower() for k in ("captcha", "robot check", "validatecaptcha"))
+        _log(f"  [TV] Prime parse miss (captcha={has_captcha}, len={len(page)}) — TMDB fallback")
+        return None
+    except Exception as e:
+        _log(f"  [TV] Prime page err: {type(e).__name__}: {e}")
+        return None
+
+
 def _run_shows(state):
-    """Har show ke naye episodes. netflix_page=True shows use ZERO TMDB."""
+    """Har show ke naye episodes. Supports direct Netflix & direct Prime checks."""
     seen = state.setdefault("tv_seen", {})
     today = _ist_now().date().isoformat()
     sent = 0
@@ -754,6 +845,44 @@ def _run_shows(state):
         if show.get("netflix_page") and show.get("link"):
             sent += _run_direct_netflix_show(show, state, today)
             continue
+
+        # Direct Prime Video instant check (catches episodes BEFORE TMDB updates!)
+        if show.get("prime_page") and show.get("link"):
+            name = show["name"]
+            done = state.setdefault("tv_resend", {})
+            resending = bool(show.get("resend") and done.get(name) != show["resend"])
+            if not (resending and show.get("send_all_season")):
+                p_ep = _prime_latest(show["link"])
+                if p_ep:
+                    key = [p_ep["season"], p_ep["episode_number"]]
+                    if not resending and key == seen.get(name):
+                        _log(f"  [TV] {name}: S{p_ep['season']:02d}E{p_ep['episode_number']:02d} already sent (Prime direct)")
+                        continue
+                    if p_ep.get("image"):
+                        pb = _fetch_image(p_ep["image"])
+                        if pb and _is_clean_16x9(pb):
+                            d = datetime.date.fromisoformat(today)
+                            lines = [
+                                "<b>#NewEpisode #PrimeVideo #Notification</b>",
+                                "",
+                                f"<b>Show Name: {html.escape(name, quote=False)}</b>",
+                                f"<b>Season Number: {p_ep['season']:02d}</b>",
+                                f"<b>Episode Number: {p_ep['episode_number']:02d}</b>",
+                                f"<b>Episode Title: {html.escape(p_ep['name'], quote=False)}</b>",
+                                f"<b>Release Date: {d.day} {d.strftime('%B %Y')}</b>",
+                                f"<b>Language: {html.escape(show.get('lang', 'English'), quote=False)}</b>",
+                                "",
+                                "<b>Show Link:</b>",
+                                f"<code>{html.escape(show['link'], quote=False)}</code>",
+                            ]
+                            if _send("\n".join(lines), pb):
+                                seen[name] = key
+                                if show.get("resend"):
+                                    done[name] = show["resend"]
+                                sent += 1
+                                _log(f"  [TV] SENT (DIRECT PRIME): {name} S{p_ep['season']:02d}E{p_ep['episode_number']:02d}")
+                                continue
+
         if not TMDB_API_KEY:
             continue
         name = show["name"]
