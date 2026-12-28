@@ -29,8 +29,8 @@
       "last_content_id": 1090560673
     },
     "1700000921": {
-      "last_episode": 1426,
-      "last_content_id": 1090560746
+      "last_episode": 1427,
+      "last_content_id": 1090560955
     },
     "1790007924": {
       "last_episode": 35,
@@ -2531,16 +2531,17 @@
       ]
     },
     "Pyaar Ka Pressure Cooker": {
-      "ep_id": 1271740978,
-      "bcast": 1798390800,
-      "date": "2026-12-27",
+      "ep_id": 1271741294,
+      "bcast": 1798477200,
+      "date": "2026-12-28",
       "sent_ids": [
         1271739505,
         1271739858,
         1271740205,
         1271740643,
         1271740785,
-        1271740978
+        1271740978,
+        1271741294
       ]
     },
     "Koffee With Karan": {
@@ -2572,7 +2573,7 @@
     "netflix_1395907",
     "netflix_1202167"
   ],
-  "yt_update_offset": 109405825,
+  "yt_update_offset": 109405826,
   "yt_intro": [
     "A1 ADVENTURE",
     "Samar Experiment",
