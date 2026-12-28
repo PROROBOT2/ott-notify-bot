@@ -40,8 +40,8 @@ TV_SHOWS = [
      "link": "https://www.netflix.com/in/title/81737430",
      "lang": "Hindi",
      "time": "20:00",  # IST: is se pehle message nahi jayega
-     "netflix_page": True,  # DIRECT official Netflix page (NO TMDB!)
-     "resend": "6"},   # latest dobara bhejna ho toh number badhao
+     "netflix_page": True,  # DIRECT official Netflix page + HD still upgrade
+     "resend": "7"},   # latest dobara bhejna ho toh number badhao
     # "from" = is date se pehle ke episodes nahi aayenge
     {"name": "Lock Upp", "platform": "netflix", "from": "2027-01-01"},
     {"name": "Alliance", "platform": "prime", "from": "2027-01-01"},
@@ -580,6 +580,44 @@ def _netflix_latest(link):
         return None
 
 
+def _upgrade_netflix_url_candidates(url):
+    """Try crisp 1280x720 / 1920x1080 variants of a small Netflix CDN image URL."""
+    cands = [url]
+    # Replace explicit WxH path/query segments (e.g. 342x192, 480x270, 640x360)
+    if re.search(r"\b\d{3}x\d{3}\b", url):
+        cands.append(re.sub(r"\b\d{3}x\d{3}\b", "1920x1080", url))
+        cands.append(re.sub(r"\b\d{3}x\d{3}\b", "1280x720", url))
+    # Replace query width/height params (e.g. ?w=342&h=192)
+    if re.search(r"[?&]w=\d{2,4}\b", url):
+        u1 = re.sub(r"([?&])w=\d{2,4}\b", r"\1w=1280", url)
+        u1 = re.sub(r"([?&])h=\d{2,4}\b", r"\1h=720", u1)
+        cands.append(u1)
+    # Remove trailing resize query if CDN serves full-res without it
+    if "?" in url and any(k in url for k in ("w=", "h=", "width=", "height=")):
+        cands.append(url.split("?")[0])
+    return list(dict.fromkeys(cands))
+
+
+def _tmdb_exact_episode_still(show_name, season_no, ep_no):
+    """Optional HD-only upgrade: fetch /original/ still_path for the EXACT same (season, ep_no)."""
+    if not TMDB_API_KEY:
+        return None
+    try:
+        results = _tmdb_get("/search/tv", query=show_name).get("results") or []
+        want = show_name.lower()
+        found = [x for x in results if x.get("name", "").lower() == want]
+        if not found:
+            return None
+        match = max(found, key=lambda x: (x.get("original_language") == "hi", x.get("first_air_date") or ""))
+        ep_data = _tmdb_get(f"/tv/{match['id']}/season/{season_no}/episode/{ep_no}")
+        still_path = ep_data.get("still_path")
+        if still_path:
+            return _fetch_image(f"{IMG_BASE}{still_path}")
+    except Exception:
+        pass
+    return None
+
+
 def _run_direct_netflix_show(show, state, today):
     """100% direct Netflix official page tracker — ZERO TMDB/IMDb dependency."""
     name = show["name"]
@@ -604,10 +642,15 @@ def _run_direct_netflix_show(show, state, today):
         _log(f"  [TV] {name}: official Netflix episode still abhi nahi mili, next run me try karega")
         return 0
 
-    # Download candidate episode stills & pick the highest-resolution clean 16:9 image
-    candidates = ep.get("images") or ([ep["image"]] if ep.get("image") else [])
-    photo_bytes, best_area, best_wh = None, 0, (None, None)
-    for url_cand in candidates[:5]:
+    # Download candidate episode stills (plus HD URL variants) & pick the largest clean 16:9 image
+    raw_candidates = ep.get("images") or ([ep["image"]] if ep.get("image") else [])
+    candidates = []
+    for u in raw_candidates[:5]:
+        candidates.extend(_upgrade_netflix_url_candidates(u))
+    candidates = list(dict.fromkeys(candidates))
+
+    photo_bytes, best_area, best_wh, best_url = None, 0, (None, None), ""
+    for url_cand in candidates[:8]:
         b = _fetch_image(url_cand)
         if not b:
             continue
@@ -617,12 +660,23 @@ def _run_direct_netflix_show(show, state, today):
             continue
         area = (w or 0) * (h or 0)
         if photo_bytes is None or area > best_area:
-            photo_bytes, best_area, best_wh = b, area, (w, h)
+            photo_bytes, best_area, best_wh, best_url = b, area, (w, h), url_cand
+
+    # If Netflix CDN only gave a small thumbnail (< 700px wide), upgrade using the
+    # EXACT same episode's official full-res still (never main red show poster!).
+    if photo_bytes and (best_wh[0] or 0) < 700:
+        hd_bytes = _tmdb_exact_episode_still(name, season, ep["episode_number"])
+        if hd_bytes and _is_clean_16x9(hd_bytes):
+            hw, hh = _image_size(hd_bytes)
+            if (hw or 0) * (hh or 0) > best_area:
+                _log(f"  [TV] {name}: upgraded small Netflix thumb ({best_wh[0]}x{best_wh[1]}) -> exact ep HD still ({hw}x{hh})")
+                photo_bytes, best_area, best_wh, best_url = hd_bytes, (hw or 0) * (hh or 0), (hw, hh), "tmdb-exact-still"
+
     if not photo_bytes:
         _log(f"  [TV] {name}: Netflix episode image download fail / non-16:9")
         return 0
     w, h = best_wh
-    _log(f"  [TV] {name}: selected BEST Netflix still {w}x{h} ({len(photo_bytes)//1024}KB) from {len(candidates)} candidate(s)")
+    _log(f"  [TV] {name}: selected BEST still {w}x{h} ({len(photo_bytes)//1024}KB) url={best_url[:90]}")
 
     d = datetime.date.fromisoformat(today)
     language = show.get("lang", "Hindi")
