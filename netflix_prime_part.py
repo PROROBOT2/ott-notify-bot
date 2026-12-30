@@ -47,7 +47,7 @@ TV_SHOWS = [
      "netflix_page": True,     # Real Playwright Chromium -> DIRECT official Netflix episode still & title
      "send_hero": True,        # Auto-send official Netflix Hero Banner whenever it is new/updated
      "send_all_latest": True,  # Sends ALL episodes of the latest season once when resend changes
-     "resend": "10"},          # latest season dobara bhejna ho toh number badhao
+     "resend": "12"},          # latest season dobara bhejna ho toh number badhao
     # "from" = is date se pehle ke episodes nahi aayenge
     {"name": "Lock Upp", "platform": "netflix", "from": "2027-01-01"},
     {"name": "Alliance", "platform": "prime", "from": "2027-01-01"},
@@ -921,7 +921,7 @@ def _maybe_send_netflix_hero(show, state, today):
 
 
 def _tmdb_latest_season_episodes(show_name, today):
-    """Fetch ALL aired episodes of the latest season with official /original/ still_path (never main poster)."""
+    """Fetch ALL aired episodes of the latest season using TMDB Full-HD stills + MetaHub (keyless, zero-limit) backup."""
     if not TMDB_API_KEY:
         return []
     try:
@@ -937,23 +937,35 @@ def _tmdb_latest_season_episodes(show_name, today):
             return []
         season = last["season_number"]
         raw_eps = _tmdb_get(f"/tv/{match['id']}/season/{season}").get("episodes") or []
+        # Keyless, zero-limit MetaHub episode still backup (requires imdb_id from TMDB external_ids)
+        imdb_id = ""
+        try:
+            imdb_id = (_tmdb_get(f"/tv/{match['id']}/external_ids") or {}).get("imdb_id") or ""
+        except Exception:
+            pass
         out = []
         for x in raw_eps:
             ad = x.get("air_date") or ""
-            if not ad or ad > today or x.get("episode_number", 0) > last["episode_number"]:
+            ep_no = x.get("episode_number", 0)
+            if not ad or ad > today or ep_no > last["episode_number"]:
                 continue
             sp = x.get("still_path")
+            cands = []
+            if sp:
+                cands.append(f"{IMG_BASE}{sp}")
+            if imdb_id:
+                cands.append(f"https://episodes.metahub.space/{imdb_id}/{season}/{ep_no}/w780.jpg")
             out.append({
                 "season": season,
-                "episode_number": x["episode_number"],
-                "name": x.get("name") or f"Episode {x['episode_number']}",
+                "episode_number": ep_no,
+                "name": x.get("name") or f"Episode {ep_no}",
                 "air_date": ad,
-                "image": f"{IMG_BASE}{sp}" if sp else None,
-                "images": [f"{IMG_BASE}{sp}"] if sp else [],
-                "source": "tmdb-hd",
+                "image": cands[0] if cands else None,
+                "images": cands,
+                "source": "tmdb+metahub",
             })
         out.sort(key=lambda e: e["episode_number"])
-        _log(f"  [TV] {show_name}: TMDB loaded {len(out)} aired episode(s) of Season {season:02d}")
+        _log(f"  [TV] {show_name}: loaded {len(out)} aired episode(s) of Season {season:02d} (imdb={imdb_id or 'none'})")
         return out
     except Exception as e:
         _log(f"  [TV] {show_name}: TMDB season err: {type(e).__name__}")
@@ -1009,7 +1021,7 @@ def _run_direct_netflix_show(show, state, today):
         season = ep["season"]
         photo_bytes, _ = _pick_best_netflix_photo(name, ep)
         if not photo_bytes:
-            _log(f"  [TV] {name}: S{season:02d}E{ep['episode_number']:02d} official Netflix still missing, skipping")
+            _log(f"  [TV] {name}: S{season:02d}E{ep['episode_number']:02d} episode still abhi nahi mili — skip (Hero Banner backup OFF)")
             continue
 
         d = datetime.date.fromisoformat(ep.get("air_date") or today)
