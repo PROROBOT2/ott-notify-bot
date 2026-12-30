@@ -889,10 +889,12 @@ def _maybe_send_netflix_hero(show, state, today):
         if not hero_url:
             _log(f"  [HERO] {name}: hero banner URL nahi mila")
             return 0
-        # Deduplicate using stable asset path (ignore rotating query params)
+        # Send this show's Hero Banner only once. Older state files stored the
+        # full URL while newer runs store the normalized asset path; checking
+        # only for an existing successful-send marker handles both formats.
         hero_key = hero_url.split("?")[0]
-        if hero_seen.get(name) == hero_key:
-            _log(f"  [HERO] {name}: same hero banner already sent")
+        if hero_seen.get(name):
+            _log(f"  [HERO] {name}: hero banner was already sent once; skipping")
             return 0
         img_bytes = _fetch_image(hero_url)
         if not img_bytes:
@@ -1179,10 +1181,28 @@ def _run_shows(state):
                 p_ep = _prime_latest(show["link"])
                 if p_ep:
                     key = [p_ep["season"], p_ep["episode_number"]]
-                    if not resending and key == seen.get(name):
+                    previous = seen.get(name)
+                    # Direct Prime parsing returns only the newest episode.
+                    # If more than one episode has appeared since our last
+                    # notification, let the TMDB season fallback collect and
+                    # send every missing episode in order instead of skipping
+                    # the earlier one (e.g. E06 + E07 released together).
+                    has_episode_gap = bool(
+                        previous
+                        and p_ep["season"] == previous[0]
+                        and p_ep["episode_number"] > previous[1] + 1
+                    )
+                    if has_episode_gap:
+                        _log(
+                            f"  [TV] {name}: direct page jumped from "
+                            f"S{previous[0]:02d}E{previous[1]:02d} to "
+                            f"S{p_ep['season']:02d}E{p_ep['episode_number']:02d}; "
+                            "checking all missing episodes through TMDB"
+                        )
+                    elif not resending and key == previous:
                         _log(f"  [TV] {name}: S{p_ep['season']:02d}E{p_ep['episode_number']:02d} already sent (Prime direct)")
                         continue
-                    if p_ep.get("image"):
+                    if not has_episode_gap and p_ep.get("image"):
                         pb = _fetch_image(p_ep["image"])
                         if pb and _is_clean_16x9(pb):
                             d = datetime.date.fromisoformat(today)
