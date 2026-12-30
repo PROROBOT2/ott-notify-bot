@@ -800,7 +800,19 @@ def main():
     ok = 0
     sony_ok = zee_ok = dang_ok = hs_ok = yt_ok = sn_ok = 0
 
-    # --- SonyLIV (safe parallel: 4 workers) ---
+    # --- JioHotstar FIRST (instant morning 6 AM & prime-time alerts!) ---
+    try:
+        import hotstar_part
+        hotstar_part.init(
+            send_tg=send_tg, get_image=get_image, save_state=_safe_save, IST=IST,
+            HAS_CURL_CFFI=HAS_CURL_CFFI, cffi_requests=globals().get("cffi_requests"),
+        )
+        h_ok, hs_ok = hotstar_part.run(state)
+        ok += h_ok
+    except Exception as e:
+        print("== [HOTSTAR] hotstar_part.py chala nahi (baaki OTTs theek chal rahe hain):", repr(e))
+
+    # --- SonyLIV (safe parallel: 6 workers) ---
     print(f"== [SONYLIV] Checking {len(SHOWS)} shows (parallel)...")
     def _run_sony(show):
         try:
@@ -808,27 +820,27 @@ def main():
         except Exception as e:
             print(f"  [SONYLIV] {show['name']} ERROR:", e)
             return False
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
         for res in ex.map(_run_sony, SHOWS):
             if res:
                 ok += 1
                 sony_ok += 1
 
-    # --- ZEE5 (gentle parallel: 2 workers to avoid Akamai blocks) ---
-    print(f"== [ZEE5] Checking {len(ZEE5_SHOWS)} shows (gentle parallel)...")
+    # --- ZEE5 (gentle parallel: 3 workers to stay fast & safe) ---
+    print(f"== [ZEE5] Checking {len(ZEE5_SHOWS)} shows (parallel)...")
     def _run_zee5(show):
         try:
             return process_zee5_show(show, state)
         except Exception as e:
             print(f"  [ZEE5] {show['name']} ERROR:", e)
             return False
-    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as ex:
         for res in ex.map(_run_zee5, ZEE5_SHOWS):
             if res:
                 ok += 1
                 zee_ok += 1
 
-    # --- Dangal Play (safe parallel: 4 workers) ---
+    # --- Dangal Play (safe parallel: 6 workers) ---
     if DANGAL_SHOWS:
         if not HAS_CRYPTO:
             print("== [DANGAL] 'cryptography' install nahi hai, Dangal skip "
@@ -847,23 +859,11 @@ def main():
                     except Exception as e:
                         print(f"  [DANGAL] {show['name']} ERROR:", e)
                         return False
-                with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
+                with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
                     for res in ex.map(_run_dangal, DANGAL_SHOWS):
                         if res:
                             ok += 1
                             dang_ok += 1
-
-    # --- JioHotstar ---
-    try:
-        import hotstar_part
-        hotstar_part.init(
-            send_tg=send_tg, get_image=get_image, save_state=_safe_save, IST=IST,
-            HAS_CURL_CFFI=HAS_CURL_CFFI, cffi_requests=globals().get("cffi_requests"),
-        )
-        h_ok, hs_ok = hotstar_part.run(state)
-        ok += h_ok
-    except Exception as e:
-        print("== [HOTSTAR] hotstar_part.py chala nahi (baaki OTTs theek chal rahe hain):", repr(e))
 
     # --- YouTube Channels ---
     try:
