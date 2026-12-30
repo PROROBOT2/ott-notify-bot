@@ -175,7 +175,8 @@
         "0-1-6z51125656",
         "0-1-6z51125652",
         "0-1-6z51127109",
-        "0-1-6z51127107"
+        "0-1-6z51127107",
+        "0-1-6z51127106"
       ]
     },
     "0-6-4z5891598": {
@@ -1778,7 +1779,8 @@
       "wIMzTNPNovk",
       "x5aVF6cXLMg",
       "-QJ6RERhAKY",
-      "70S437hwkVs"
+      "70S437hwkVs",
+      "ZTaQG1aLxFo"
     ],
     "Next Univerz": [
       "HmzhCr5_WHY",
@@ -2607,11 +2609,12 @@
       ]
     },
     "Koffee With Karan": {
-      "ep_id": 1271713882,
-      "bcast": 1798032600,
-      "date": "2026-12-23",
+      "ep_id": 1271713883,
+      "bcast": 1798637400,
+      "date": "2026-12-30",
       "sent_ids": [
-        1271713882
+        1271713882,
+        1271713883
       ]
     }
   },
@@ -2681,6 +2684,6 @@
     "India's Got Latent": "2"
   },
   "hero_seen": {
-    "The Great Indian Kapil Show": "https://occ-0-3012-116.1.nflxso.net/dnm/api/v6/6AYY37jfdO6hpXcMjf9Yu5cnmO0/AAAABY5urh0J6AgQSrjvlJACZSn24tOI8h4TfaKZfM2YR-1zWSVZhEFnMOsKFSvGadC4OpQmy9JQ9zSP_pz12HgWAUlrM0PGryzIzCGk.webp"
+    "The Great Indian Kapil Show": "https://occ-0-3012-3996.1.nflxso.net/dnm/api/v6/6AYY37jfdO6hpXcMjf9Yu5cnmO0/AAAABY5urh0J6AgQSrjvlJACZSn24tOI8h4TfaKZfM2YR-1zWSVZhEFnMOsKFSvGadC4OpQmy9JQ9zSP_pz12HgWAUlrM0PGryzIzCGk.webp"
   }
 }
