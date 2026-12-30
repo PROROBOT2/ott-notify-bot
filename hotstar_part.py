@@ -821,20 +821,22 @@ def run(state: dict):
         elif show_bcast_date:
             _log(f"== [HOTSTAR] {name}: paused/old ({show_bcast_date}), skipping live scan")
 
-    # ── Morning Instant-Catch (05:55–06:45 IST) ───────────────────────────
-    # Even if ShowAPI cache lags at 6:00 AM, peek the live 164-pool once for
-    # serials not yet sent today so episodes drop right at 6:00 AM IST.
+    # ── Morning Instant-Catch (05:55–09:30 IST) ───────────────────────────
+    # Even if ShowAPI cache lags at 6:00-9:30 AM, ALWAYS peek the live 164-pool
+    # for any daily serial not yet sent today so episodes drop immediately.
     early_peek_only = set()
-    in_morning_window = (now.hour == 5 and now.minute >= 55) or (now.hour == 6 and now.minute <= 45)
-    if in_morning_window and not need_live_164:
+    in_morning_window = (now.hour == 5 and now.minute >= 55) or (6 <= now.hour <= 8) or (now.hour == 9 and now.minute <= 30)
+    if in_morning_window:
         dedicated_set = {"1971002586", "1271719301", "1271427882", "1271460779", "1271652842", "1525", "1271723577"}
+        existing_164_ids = {s["show_id"] for s in need_live_164}
         pending_164 = [
             s for s in todays_shows
             if s["show_id"] not in dedicated_set
+            and s["show_id"] not in existing_164_ids
             and (state["hs_last_ep"].get(s["name"], {}).get("date") != today_ist.isoformat())
         ]
         if pending_164:
-            _log(f"[HOTSTAR] Morning instant-catch window: peeking 164-pool for {len(pending_164)} unsent show(s)")
+            _log(f"[HOTSTAR] Morning instant-catch window: peeking 164-pool for {len(pending_164)} extra unsent show(s)")
             early_peek_only = {s["show_id"] for s in pending_164}
             need_live_164.extend(pending_164)
 
