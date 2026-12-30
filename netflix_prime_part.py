@@ -45,8 +45,9 @@ TV_SHOWS = [
      "lang": "Hindi",
      "time": "20:00",  # IST: is se pehle message nahi jayega
      "netflix_page": True,     # Real Playwright Chromium -> DIRECT official Netflix episode still & title
+     "send_hero": True,        # Auto-send official Netflix Hero Banner whenever it is new/updated
      "send_all_latest": True,  # Sends ALL episodes of the latest season once when resend changes
-     "resend": "9"},           # latest season dobara bhejna ho toh number badhao
+     "resend": "10"},          # latest season dobara bhejna ho toh number badhao
     # "from" = is date se pehle ke episodes nahi aayenge
     {"name": "Lock Upp", "platform": "netflix", "from": "2027-01-01"},
     {"name": "Alliance", "platform": "prime", "from": "2027-01-01"},
@@ -851,25 +852,139 @@ def _pick_best_netflix_photo(name, ep):
     return photo_bytes, best_wh
 
 
+def _extract_netflix_hero_banner(page_html):
+    """Extract the official Full-HD Netflix hero banner (.webp/.jpg) from a title page."""
+    dec = _decode_nf_text(page_html)
+    # Primary: Netflix's hero/storyart asset bucket (6AYY37jfdO6hpXcMjf9Yu5cnmO0)
+    hits = re.findall(
+        r'https://[^"\'\s\\<>]+nflxso\.net/dnm/api/v6/6AYY37jfdO6hpXcMjf9Yu5cnmO0/[^"\'\s\\<>]+\.(?:webp|jpg|jpeg|png)(?:\?[^"\'\s\\<>]*)?',
+        dec, re.I,
+    )
+    if hits:
+        return html.unescape(hits[0])
+    # Fallback: og:image meta tag
+    og = re.search(r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']', page_html, re.I)
+    if og and "nflxso.net/" in og.group(1):
+        return html.unescape(og.group(1))
+    return None
+
+
+def _maybe_send_netflix_hero(show, state, today):
+    """Send official Netflix Hero Banner automatically whenever it is new or changes (no spam)."""
+    if not show.get("send_hero"):
+        return 0
+    name = show["name"]
+    hero_seen = state.setdefault("hero_seen", {})
+    try:
+        page_html, code = _fetch_netflix_html(show["link"])
+        if code != 200 or len(page_html) < 2000:
+            return 0
+        hero_url = _extract_netflix_hero_banner(page_html)
+        if not hero_url:
+            _log(f"  [HERO] {name}: hero banner URL nahi mila")
+            return 0
+        # Deduplicate using stable asset path (ignore rotating query params)
+        hero_key = hero_url.split("?")[0]
+        if hero_seen.get(name) == hero_key:
+            _log(f"  [HERO] {name}: same hero banner already sent")
+            return 0
+        img_bytes = _fetch_image(hero_url)
+        if not img_bytes:
+            _log(f"  [HERO] {name}: hero banner download fail")
+            return 0
+        w, h = _image_size(img_bytes)
+        d = datetime.date.fromisoformat(today)
+        lines = [
+            "<b>#HeroBanner #Netflix #Notification</b>",
+            "",
+            f"<b>Show Name: {html.escape(name, quote=False)}</b>",
+            "<b>Type: Official Hero Banner</b>",
+            f"<b>Updated Date: {d.day} {d.strftime('%B %Y')}</b>",
+            f"<b>Language: {html.escape(show.get('lang', 'Hindi'), quote=False)}</b>",
+            "",
+            "<b>Show Link:</b>",
+            f"<code>{html.escape(show['link'], quote=False)}</code>",
+        ]
+        if _send("\n".join(lines), img_bytes):
+            hero_seen[name] = hero_key
+            if _save_state_cb:
+                try:
+                    _save_state_cb(state)
+                except Exception:
+                    pass
+            _log(f"  [HERO] SENT: {name} hero banner ({w}x{h}, {len(img_bytes)//1024}KB)")
+            return 1
+        _log(f"  [HERO] FAILED: {name}")
+    except Exception as e:
+        _log(f"  [HERO] {name} err: {type(e).__name__}: {e}")
+    return 0
+
+
+def _tmdb_latest_season_episodes(show_name, today):
+    """Fetch ALL aired episodes of the latest season with official /original/ still_path (never main poster)."""
+    if not TMDB_API_KEY:
+        return []
+    try:
+        results = _tmdb_get("/search/tv", query=show_name).get("results") or []
+        want = show_name.lower()
+        found = [x for x in results if x.get("name", "").lower() == want]
+        if not found:
+            return []
+        match = max(found, key=lambda x: (x.get("original_language") == "hi", x.get("first_air_date") or ""))
+        info = _tmdb_get(f"/tv/{match['id']}")
+        last = info.get("last_episode_to_air")
+        if not last:
+            return []
+        season = last["season_number"]
+        raw_eps = _tmdb_get(f"/tv/{match['id']}/season/{season}").get("episodes") or []
+        out = []
+        for x in raw_eps:
+            ad = x.get("air_date") or ""
+            if not ad or ad > today or x.get("episode_number", 0) > last["episode_number"]:
+                continue
+            sp = x.get("still_path")
+            out.append({
+                "season": season,
+                "episode_number": x["episode_number"],
+                "name": x.get("name") or f"Episode {x['episode_number']}",
+                "air_date": ad,
+                "image": f"{IMG_BASE}{sp}" if sp else None,
+                "images": [f"{IMG_BASE}{sp}"] if sp else [],
+                "source": "tmdb-hd",
+            })
+        out.sort(key=lambda e: e["episode_number"])
+        _log(f"  [TV] {show_name}: TMDB loaded {len(out)} aired episode(s) of Season {season:02d}")
+        return out
+    except Exception as e:
+        _log(f"  [TV] {show_name}: TMDB season err: {type(e).__name__}")
+        return []
+
+
 def _run_direct_netflix_show(show, state, today):
-    """100% direct official Netflix fetcher: Playwright Chromium -> SSR fallback (NO TMDB needed!)."""
+    """Official Netflix Hero Banner + Playwright episode check -> TMDB Full-HD still_path fallback."""
     name = show["name"]
     seen = state.setdefault("tv_seen", {})
     done = state.setdefault("tv_resend", {})
     resending = bool(show.get("resend") and done.get(name) != show["resend"])
 
+    # Always check & send official Hero Banner whenever it is new/changed (even before 8 PM or if eps=0)
+    sent_hero = _maybe_send_netflix_hero(show, state, today)
+
     if not resending and "time" in show and _ist_now().strftime("%H:%M") < show["time"]:
         _log(f"  [TV] {name}: time {show['time']} IST se pehle hai, wait kar raha hai")
-        return 0
+        return sent_hero
 
     eps = _netflix_episodes_playwright(show["link"])
     if not eps:
         single = _netflix_latest(show["link"])
         eps = [single] if single else []
+    if not eps:
+        # Netflix logged-out US page omits the Episodes tab completely — fall back cleanly to TMDB Full-HD stills
+        eps = _tmdb_latest_season_episodes(name, today)
 
     if not eps:
-        _log(f"  [TV] {name}: direct Netflix fetch empty — next run me retry karega")
-        return 0
+        _log(f"  [TV] {name}: koi episode nahi mila — next run me retry karega")
+        return sent_hero
 
     if resending and show.get("send_all_latest"):
         # Send ALL episodes of the latest season once in exact order (E01..latest)
@@ -887,7 +1002,7 @@ def _run_direct_netflix_show(show, state, today):
     if not to_send:
         top = max(eps, key=lambda x: (x["season"], x["episode_number"]))
         _log(f"  [TV] {name}: S{top['season']:02d}E{top['episode_number']:02d} already sent")
-        return 0
+        return sent_hero
 
     sent_count = 0
     for ep in to_send:
@@ -926,7 +1041,7 @@ def _run_direct_netflix_show(show, state, today):
 
     if sent_count > 0 and show.get("resend"):
         done[name] = show["resend"]
-    return sent_count
+    return sent_hero + sent_count
 
 
 def _clean_amazon_hd_url(url):
