@@ -2665,5 +2665,7 @@
   "tv_resend": {
     "The Great Indian Kapil Show": "8",
     "Beast Games": "2"
-  }
+  },
+  "alert_sig": "JioHotstar blocked / timeout",
+  "alert_msg_id": 6949
 }
