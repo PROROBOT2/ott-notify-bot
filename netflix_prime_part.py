@@ -889,12 +889,10 @@ def _maybe_send_netflix_hero(show, state, today):
         if not hero_url:
             _log(f"  [HERO] {name}: hero banner URL nahi mila")
             return 0
-        # Send this show's Hero Banner only once. Older state files stored the
-        # full URL while newer runs store the normalized asset path; checking
-        # only for an existing successful-send marker handles both formats.
+        # Deduplicate using stable asset path (ignore rotating query params)
         hero_key = hero_url.split("?")[0]
-        if hero_seen.get(name):
-            _log(f"  [HERO] {name}: hero banner was already sent once; skipping")
+        if hero_seen.get(name) == hero_key:
+            _log(f"  [HERO] {name}: same hero banner already sent")
             return 0
         img_bytes = _fetch_image(hero_url)
         if not img_bytes:
@@ -1083,17 +1081,51 @@ def _clean_amazon_hd_url(url):
     return u
 
 
-def _prime_latest(link):
-    """DIRECT Prime Video detail page parser: returns latest episode dict or None."""
+def _extract_iso_date(text):
+    if not text:
+        return ""
+    m = re.search(r"(\d{4}-\d{2}-\d{2})", str(text))
+    return m.group(1) if m else ""
+
+
+def _prime_episodes(link, today=None):
+    """DIRECT Prime Video detail page parser: returns list of episodes sorted by (season, episode_number).
+    Filters out episodes whose embedded release date is strictly after `today` (YYYY-MM-DD).
+    """
     try:
         page, code = _fetch_netflix_html(link)
         _log(f"  [TV] Prime fetch HTTP {code}, len={len(page)}")
         if code != 200 or len(page) < 3000:
-            return None
+            return []
+
+        import json
+        by_key = {}  # (season, ep_no) -> dict
+
+        def _put(s_no, e_no, title, img, air_date="", src="json"):
+            if not (e_no and 0 < e_no <= 200 and title):
+                return
+            if today and air_date and air_date > today:
+                return
+            key = (s_no, e_no)
+            prev = by_key.get(key)
+            if prev is None:
+                by_key[key] = {
+                    "season": s_no,
+                    "episode_number": e_no,
+                    "name": title,
+                    "image": img or None,
+                    "air_date": air_date or "",
+                    "source": src,
+                }
+            else:
+                if not prev.get("image") and img:
+                    prev["image"] = img
+                if not prev.get("air_date") and air_date:
+                    prev["air_date"] = air_date
+                if len(title) > len(prev.get("name") or "") and not prev["name"].lower().startswith("episode "):
+                    prev["name"] = title
 
         # Strategy 0: application/ld+json TVSeries
-        import json
-        best = None
         for raw in re.findall(r'<script[^>]*type=["\']application/ld\+json["\'][^>]*>(.*?)</script>', page, re.S | re.I):
             try:
                 data = json.loads(raw.strip())
@@ -1117,17 +1149,12 @@ def _prime_latest(link):
                         if not isinstance(ep, dict):
                             continue
                         e_no = int(ep.get("episodeNumber") or 0)
-                        title = str(ep.get("name") or "").strip()
+                        title = html.unescape(str(ep.get("name") or "").strip())
                         img = ep.get("image") or ep.get("thumbnailUrl") or ""
                         if isinstance(img, dict):
                             img = img.get("url") or img.get("contentUrl") or ""
-                        if e_no and title:
-                            cand = (s_no, e_no, html.unescape(title), _clean_amazon_hd_url(img) if isinstance(img, str) else None)
-                            if best is None or (cand[0], cand[1]) > (best[0], best[1]):
-                                best = cand
-        if best:
-            _log(f"  [TV] Prime [LD-JSON] matched S{best[0]:02d}E{best[1]:02d} '{best[2]}'")
-            return {"season": best[0], "episode_number": best[1], "name": best[2], "image": best[3]}
+                        ad = _extract_iso_date(ep.get("datePublished") or ep.get("releaseDate") or ep.get("uploadDate") or "")
+                        _put(s_no, e_no, title, _clean_amazon_hd_url(img) if isinstance(img, str) else None, ad, "ld-json")
 
         # Strategy 1: embedded JSON episode objects with Amazon CDN still
         dec = _decode_nf_text(page)
@@ -1146,20 +1173,28 @@ def _prime_latest(link):
             img_url = _clean_amazon_hd_url(urls[0]) if urls else None
             sm = re.search(r'"seasonNumber"\s*:\s*(\d{1,2})\b', win)
             s_no = int(sm.group(1)) if sm else default_season
-            if img_url:
-                cand = (s_no, ep_no, title, img_url)
-                if best is None or (cand[0], cand[1]) > (best[0], best[1]):
-                    best = cand
-        if best:
-            _log(f"  [TV] Prime [JSON] matched S{best[0]:02d}E{best[1]:02d} '{best[2]}'")
-            return {"season": best[0], "episode_number": best[1], "name": best[2], "image": best[3]}
+            dm = re.search(r'"(?:releaseDate|airDate|datePublished|premiereDate|availableDate)"\s*:\s*"([^"]{8,32})"', win)
+            ad = _extract_iso_date(dm.group(1)) if dm else ""
+            _put(s_no, ep_no, title, img_url, ad, "json")
+
+        out = sorted(by_key.values(), key=lambda x: (x["season"], x["episode_number"]))
+        if out:
+            top = out[-1]
+            _log(f"  [TV] Prime parsed {len(out)} episode(s) (latest: S{top['season']:02d}E{top['episode_number']:02d} '{top['name']}')")
+            return out
 
         has_captcha = any(k in page.lower() for k in ("captcha", "robot check", "validatecaptcha"))
         _log(f"  [TV] Prime parse miss (captcha={has_captcha}, len={len(page)}) — TMDB fallback")
-        return None
+        return []
     except Exception as e:
         _log(f"  [TV] Prime page err: {type(e).__name__}: {e}")
-        return None
+        return []
+
+
+def _prime_latest(link):
+    """Backward-compatible wrapper returning latest episode dict or None."""
+    eps = _prime_episodes(link)
+    return eps[-1] if eps else None
 
 
 def _run_shows(state):
@@ -1172,60 +1207,122 @@ def _run_shows(state):
             sent += _run_direct_netflix_show(show, state, today)
             continue
 
-        # Direct Prime Video instant check (catches episodes BEFORE TMDB updates!)
+        # Direct Prime Video check + TMDB air_date safety (never sends future eps like S03E10 early; sends ALL dropped eps e.g. E06 & E07!)
         if show.get("prime_page") and show.get("link"):
             name = show["name"]
             done = state.setdefault("tv_resend", {})
             resending = bool(show.get("resend") and done.get(name) != show["resend"])
             if not (resending and show.get("send_all_season")):
-                p_ep = _prime_latest(show["link"])
-                if p_ep:
-                    key = [p_ep["season"], p_ep["episode_number"]]
-                    previous = seen.get(name)
-                    # Direct Prime parsing returns only the newest episode.
-                    # If more than one episode has appeared since our last
-                    # notification, let the TMDB season fallback collect and
-                    # send every missing episode in order instead of skipping
-                    # the earlier one (e.g. E06 + E07 released together).
-                    has_episode_gap = bool(
-                        previous
-                        and p_ep["season"] == previous[0]
-                        and p_ep["episode_number"] > previous[1] + 1
-                    )
-                    if has_episode_gap:
-                        _log(
-                            f"  [TV] {name}: direct page jumped from "
-                            f"S{previous[0]:02d}E{previous[1]:02d} to "
-                            f"S{p_ep['season']:02d}E{p_ep['episode_number']:02d}; "
-                            "checking all missing episodes through TMDB"
-                        )
-                    elif not resending and key == previous:
-                        _log(f"  [TV] {name}: S{p_ep['season']:02d}E{p_ep['episode_number']:02d} already sent (Prime direct)")
+                prime_eps = _prime_episodes(show["link"], today)
+                tmdb_air = {}
+                tmdb_still = {}
+                tmdb_season_info = None
+                if TMDB_API_KEY:
+                    try:
+                        results = _tmdb_get("/search/tv", query=name).get("results") or []
+                        want = _norm_show_title(name)
+                        found = [x for x in results if _norm_show_title(x.get("name", "")) == want]
+                        match = max(found, key=lambda x: (x.get("original_language") == "hi", x.get("first_air_date") or ""), default=None)
+                        if match:
+                            info = _tmdb_get(f"/tv/{match['id']}")
+                            s_no = (info.get("last_episode_to_air") or {}).get("season_number")
+                            if not s_no and prime_eps:
+                                s_no = prime_eps[-1]["season"]
+                            if s_no:
+                                tmdb_season_info = (match["id"], s_no)
+                                t_eps = _tmdb_get(f"/tv/{match['id']}/season/{s_no}").get("episodes") or []
+                                for te in t_eps:
+                                    e_no = te.get("episode_number")
+                                    ad = te.get("air_date") or ""
+                                    if e_no:
+                                        tmdb_air[(s_no, e_no)] = ad
+                                        if te.get("still_path"):
+                                            tmdb_still[(s_no, e_no)] = f"{IMG_BASE}{te['still_path']}"
+                                        # Ensure TMDB-aired episodes are also present even if Prime HTML omitted one
+                                        if ad and ad <= today and not any(p["season"] == s_no and p["episode_number"] == e_no for p in prime_eps):
+                                            prime_eps.append({
+                                                "season": s_no,
+                                                "episode_number": e_no,
+                                                "name": te.get("name") or f"Episode {e_no}",
+                                                "image": tmdb_still.get((s_no, e_no)),
+                                                "air_date": ad,
+                                                "source": "tmdb",
+                                            })
+                    except Exception as e:
+                        _log(f"  [TV] {name}: Prime TMDB cross-check err {type(e).__name__}")
+
+                # Filter out strictly future episodes using TMDB air_date (blocks S03E10 Jan 2027!)
+                eligible = []
+                for p_ep in prime_eps:
+                    k = (p_ep["season"], p_ep["episode_number"])
+                    ad = p_ep.get("air_date") or tmdb_air.get(k) or ""
+                    if ad and ad > today:
                         continue
-                    if not has_episode_gap and p_ep.get("image"):
-                        pb = _fetch_image(p_ep["image"])
-                        if pb and _is_clean_16x9(pb):
-                            d = datetime.date.fromisoformat(today)
-                            lines = [
-                                "<b>#NewEpisode #PrimeVideo #Notification</b>",
-                                "",
-                                f"<b>Show Name: {html.escape(name, quote=False)}</b>",
-                                f"<b>Season Number: {p_ep['season']:02d}</b>",
-                                f"<b>Episode Number: {p_ep['episode_number']:02d}</b>",
-                                f"<b>Episode Title: {html.escape(p_ep['name'], quote=False)}</b>",
-                                f"<b>Release Date: {d.day} {d.strftime('%B %Y')}</b>",
-                                f"<b>Language: {html.escape(show.get('lang', 'English'), quote=False)}</b>",
-                                "",
-                                "<b>Show Link:</b>",
-                                f"<code>{html.escape(show['link'], quote=False)}</code>",
-                            ]
-                            if _send("\n".join(lines), pb):
-                                seen[name] = key
-                                if show.get("resend"):
-                                    done[name] = show["resend"]
-                                sent += 1
-                                _log(f"  [TV] SENT (DIRECT PRIME): {name} S{p_ep['season']:02d}E{p_ep['episode_number']:02d}")
-                                continue
+                    if not p_ep.get("image") and k in tmdb_still:
+                        p_ep["image"] = tmdb_still[k]
+                    p_ep["air_date"] = ad or today
+                    eligible.append(p_ep)
+                eligible.sort(key=lambda x: (x["season"], x["episode_number"]))
+
+                if eligible:
+                    prev = seen.get(name)
+                    if resending:
+                        to_send = [eligible[-1]]
+                    elif prev:
+                        to_send = [e for e in eligible if [e["season"], e["episode_number"]] > prev][:MAX_PER_RUN]
+                    else:
+                        to_send = [eligible[-1]]
+
+                    if not to_send:
+                        top = eligible[-1]
+                        _log(f"  [TV] {name}: S{top['season']:02d}E{top['episode_number']:02d} already sent (Prime direct)")
+                        continue
+
+                    sent_prime = 0
+                    for p_ep in to_send:
+                        key = [p_ep["season"], p_ep["episode_number"]]
+                        pb = None
+                        if p_ep.get("image"):
+                            cand_pb = _fetch_image(p_ep["image"])
+                            if cand_pb and _is_clean_16x9(cand_pb):
+                                pb = cand_pb
+                        if not pb and (p_ep["season"], p_ep["episode_number"]) in tmdb_still:
+                            cand_pb = _fetch_image(tmdb_still[(p_ep["season"], p_ep["episode_number"])])
+                            if cand_pb and _is_clean_16x9(cand_pb):
+                                pb = cand_pb
+                        if not pb:
+                            _log(f"  [TV] {name}: S{p_ep['season']:02d}E{p_ep['episode_number']:02d} poster missing/bad ratio — retry next run")
+                            break
+                        d = datetime.date.fromisoformat(p_ep.get("air_date") or today)
+                        lines = [
+                            "<b>#NewEpisode #PrimeVideo #Notification</b>",
+                            "",
+                            f"<b>Show Name: {html.escape(name, quote=False)}</b>",
+                            f"<b>Season Number: {p_ep['season']:02d}</b>",
+                            f"<b>Episode Number: {p_ep['episode_number']:02d}</b>",
+                            f"<b>Episode Title: {html.escape(p_ep['name'], quote=False)}</b>",
+                            f"<b>Release Date: {d.day} {d.strftime('%B %Y')}</b>",
+                            f"<b>Language: {html.escape(show.get('lang', 'English'), quote=False)}</b>",
+                            "",
+                            "<b>Show Link:</b>",
+                            f"<code>{html.escape(show['link'], quote=False)}</code>",
+                        ]
+                        if _send("\n".join(lines), pb):
+                            seen[name] = key
+                            if _save_state_cb:
+                                try:
+                                    _save_state_cb(state)
+                                except Exception:
+                                    pass
+                            sent_prime += 1
+                            sent += 1
+                            _log(f"  [TV] SENT (DIRECT PRIME): {name} S{p_ep['season']:02d}E{p_ep['episode_number']:02d}")
+                        else:
+                            _log(f"  [TV] FAILED: {name} S{p_ep['season']:02d}E{p_ep['episode_number']:02d}")
+                            break
+                    if sent_prime > 0 and show.get("resend"):
+                        done[name] = show["resend"]
+                    continue
 
         if not TMDB_API_KEY:
             continue
@@ -1268,8 +1365,7 @@ def _run_shows(state):
                 key=lambda x: x["episode_number"],
             )
         else:
-            aired = [x for x in eps if x.get("air_date") and x["air_date"] <= today
-                     and (not last or season != last["season_number"] or x["episode_number"] <= last["episode_number"])]
+            aired = [x for x in eps if x.get("air_date") and x["air_date"] <= today]
         aired = [x for x in aired if x["air_date"] >= show.get("from", "")]
         orig_prev = seen.get(name)
         if resending:
