@@ -53,7 +53,7 @@ TV_SHOWS = [
      "lang": "Hindi",
      "netflix_page": True,
      "send_all_latest": True,  # Sends ALL episodes of the latest season once when resend changes
-     "resend": "1"},
+     "resend": "2"},
     # "from" = is date se pehle ke episodes nahi aayenge
     {"name": "Lock Upp", "platform": "netflix", "from": "2027-01-01"},
     {"name": "Alliance", "platform": "prime", "from": "2027-01-01"},
@@ -848,7 +848,7 @@ def _pick_best_netflix_photo(name, ep):
         if not b:
             continue
         w, h = _image_size(b)
-        if not _is_clean_16x9(b):
+        if not _is_clean_16x9(b, min_w=700):
             continue
         area = (w or 0) * (h or 0)
         if photo_bytes is None or area > best_area:
@@ -999,13 +999,14 @@ def _run_direct_netflix_show(show, state, today):
         _log(f"  [TV] {name}: time {show['time']} IST se pehle hai, wait kar raha hai")
         return sent_hero
 
+    # Primary: TMDB Full-HD API + MetaHub backup (exact ep->still mapping, zero Ep12-on-Ep13 mixup, ALL eps 1..latest).
+    # Raw Netflix HTML regex only runs as last resort when TMDB has no data (and never overrides send_all_latest).
     eps = _netflix_episodes_playwright(show["link"]) if show.get("use_playwright") else []
     if not eps:
+        eps = _tmdb_latest_season_episodes(name, today)
+    if not eps and not (resending and show.get("send_all_latest")):
         single = _netflix_latest(show["link"])
         eps = [single] if single else []
-    if not eps:
-        # Netflix logged-out US page omits the Episodes tab completely — fall back cleanly to TMDB + MetaHub stills
-        eps = _tmdb_latest_season_episodes(name, today)
 
     if not eps:
         _log(f"  [TV] {name}: koi episode nahi mila — next run me retry karega")
