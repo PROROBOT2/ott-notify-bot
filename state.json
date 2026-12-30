@@ -2458,9 +2458,9 @@
       ]
     },
     "Kyunki Rishton Ke Bhi Roop Badalte Hain": {
-      "ep_id": 1641046111,
-      "bcast": 1798565400,
-      "date": "2026-12-29",
+      "ep_id": 1641046252,
+      "bcast": 1798651800,
+      "date": "2026-12-30",
       "sent_ids": [
         1641043976,
         1641044020,
@@ -2482,7 +2482,8 @@
         1641045846,
         1641045932,
         1641046047,
-        1641046111
+        1641046111,
+        1641046252
       ]
     },
     "Dev Vivah": {
@@ -2626,7 +2627,7 @@
     "netflix_1395907",
     "netflix_1202167"
   ],
-  "yt_update_offset": 109405829,
+  "yt_update_offset": 109405831,
   "yt_intro": [
     "A1 ADVENTURE",
     "Samar Experiment",
@@ -2665,7 +2666,5 @@
   "tv_resend": {
     "The Great Indian Kapil Show": "8",
     "Beast Games": "2"
-  },
-  "alert_sig": "JioHotstar blocked / timeout",
-  "alert_msg_id": 6949
+  }
 }
