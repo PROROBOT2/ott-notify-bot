@@ -44,8 +44,9 @@ TV_SHOWS = [
      "link": "https://www.netflix.com/in/title/81737430",
      "lang": "Hindi",
      "time": "20:00",  # IST: is se pehle message nahi jayega
-     "netflix_page": True,  # Netflix SSR first, then exact-episode Full-HD TMDB still_path
-     "resend": "8"},   # latest dobara bhejna ho toh number badhao
+     "netflix_page": True,     # Real Playwright Chromium -> DIRECT official Netflix episode still & title
+     "send_all_latest": True,  # Sends ALL episodes of the latest season once when resend changes
+     "resend": "9"},           # latest season dobara bhejna ho toh number badhao
     # "from" = is date se pehle ke episodes nahi aayenge
     {"name": "Lock Upp", "platform": "netflix", "from": "2027-01-01"},
     {"name": "Alliance", "platform": "prime", "from": "2027-01-01"},
@@ -658,35 +659,106 @@ def _tmdb_latest_episode_with_still(show_name, min_seen=None):
         return None
 
 
-def _run_direct_netflix_show(show, state, today):
-    """Netflix direct SSR first; if Netflix serves SPA shell (markers=0), use exact-episode Full-HD still_path."""
-    name = show["name"]
-    seen = state.setdefault("tv_seen", {})
-    done = state.setdefault("tv_resend", {})
-    if "time" in show and _ist_now().strftime("%H:%M") < show["time"]:
-        _log(f"  [TV] {name}: time {show['time']} IST se pehle hai, wait kar raha hai")
-        return 0
+def _netflix_episodes_playwright(link):
+    """Render official Netflix title page in headless Chromium and return ALL rendered episodes of latest season."""
+    try:
+        from playwright.sync_api import sync_playwright
+    except Exception:
+        _log("  [TV] Playwright install nahi hai — SSR fallback try kar raha hai")
+        return []
 
-    resending = bool(show.get("resend") and done.get(name) != show["resend"])
-    ep = _netflix_latest(show["link"])
-    if not ep:
-        # Automatic fallback when Netflix US runner returns JS SPA shell (markers=0)
-        ep = _tmdb_latest_episode_with_still(name, min_seen=seen.get(name))
-        if not ep:
-            return 0
-        _log(f"  [TV] {name}: using TMDB exact episode S{ep['season']:02d}E{ep['episode_number']:02d} '{ep['name']}' still={'YES' if ep['image'] else 'NO'}")
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            context = browser.new_context(
+                locale="en-IN",
+                viewport={"width": 1366, "height": 900},
+                user_agent=(
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) "
+                    "Chrome/126.0.0.0 Safari/537.36"
+                ),
+            )
+            page = context.new_page()
+            page.goto(link, wait_until="domcontentloaded", timeout=35000)
+            try:
+                page.wait_for_selector(
+                    '[data-uia="episode-title"], [data-uia="episode-row"], .titleCardList--container',
+                    timeout=15000,
+                )
+            except Exception:
+                pass
+            # Scroll down gently so lazy-loaded episode thumbnails populate
+            for _ in range(4):
+                page.mouse.wheel(0, 900)
+                page.wait_for_timeout(800)
 
-    season = ep["season"]
-    key = [season, ep["episode_number"]]
-    if not resending and key == seen.get(name):
-        _log(f"  [TV] {name}: S{season:02d}E{ep['episode_number']:02d} already sent")
-        return 0
+            data = page.evaluate("""() => {
+                const bodyText = document.body ? document.body.innerText : "";
+                const seasonNums = [...bodyText.matchAll(/Season\\s+(\\d{1,2})/gi)].map(m => parseInt(m[1], 10));
+                const season = seasonNums.length ? Math.max(...seasonNums) : 1;
 
-    if not ep.get("image"):
-        _log(f"  [TV] {name}: official episode still abhi nahi mili (main red poster skip), next run me try karega")
-        return 0
+                // Try standard Netflix titleCard episode rows
+                const cards = [...document.querySelectorAll('[data-uia="episode-row"], .titleCardList--container, .episode-item, li')];
+                const out = [];
+                const seen = new Set();
 
-    # Download candidate episode stills (plus HD URL variants) & pick the largest clean 16:9 image
+                function bestImg(el) {
+                    const imgs = [...el.querySelectorAll('img')];
+                    let best = "";
+                    let bestScore = -1;
+                    for (const img of imgs) {
+                        const srcset = img.getAttribute('srcset') || "";
+                        if (srcset) {
+                            for (const part of srcset.split(',')) {
+                                const toks = part.trim().split(/\\s+/);
+                                const u = toks[0] || "";
+                                if (!u.includes('nflxso.net/')) continue;
+                                if (/logo|avatar|icon|rating/i.test(u)) continue;
+                                const wm = (toks[1] || "").match(/(\\d+)w/);
+                                const w = wm ? parseInt(wm[1], 10) : 0;
+                                if (w >= bestScore) { bestScore = w; best = u; }
+                            }
+                        }
+                        const src = img.currentSrc || img.getAttribute('src') || "";
+                        if (src.includes('nflxso.net/') && !/logo|avatar|icon|rating/i.test(src)) {
+                            const w = img.naturalWidth || img.width || 0;
+                            if (w >= bestScore) { bestScore = w; best = src; }
+                        }
+                    }
+                    return best;
+                }
+
+                for (const card of cards) {
+                    const titleEl = card.querySelector('[data-uia="episode-title"], .titleCard-title_text, h3, h4');
+                    const txt = ((titleEl ? titleEl.innerText : "") || card.innerText || "").trim();
+                    const m = txt.match(/^(\\d{1,3})\\.\\s*([^\\n]{2,200})/);
+                    if (!m) continue;
+                    const epNo = parseInt(m[1], 10);
+                    const title = m[2].trim();
+                    if (seen.has(epNo)) continue;
+                    const img = bestImg(card);
+                    if (!img) continue;
+                    seen.add(epNo);
+                    out.push({ season, episode_number: epNo, name: title, image: img });
+                }
+                return out;
+            }""")
+            browser.close()
+
+        if data:
+            eps = sorted(data, key=lambda x: (x["season"], x["episode_number"]))
+            _log(f"  [TV] Playwright extracted {len(eps)} OFFICIAL Netflix episode(s) (latest: S{eps[-1]['season']:02d}E{eps[-1]['episode_number']:02d})")
+            return eps
+        _log("  [TV] Playwright loaded page but found 0 episode cards")
+        return []
+    except Exception as e:
+        _log(f"  [TV] Playwright err: {type(e).__name__}: {e}")
+        return []
+
+
+def _pick_best_netflix_photo(name, ep):
+    """Download the official Netflix episode still (highest-res clean 16:9 variant)."""
     raw_candidates = ep.get("images") or ([ep["image"]] if ep.get("image") else [])
     candidates = []
     for u in raw_candidates[:5]:
@@ -700,51 +772,91 @@ def _run_direct_netflix_show(show, state, today):
             continue
         w, h = _image_size(b)
         if not _is_clean_16x9(b):
-            _log(f"  [TV] {name}: skipped non-landscape Netflix img ({w}x{h})")
             continue
         area = (w or 0) * (h or 0)
         if photo_bytes is None or area > best_area:
             photo_bytes, best_area, best_wh, best_url = b, area, (w, h), url_cand
+    if photo_bytes:
+        _log(f"  [TV] {name}: selected BEST official still {best_wh[0]}x{best_wh[1]} ({len(photo_bytes)//1024}KB) url={best_url[:80]}")
+    return photo_bytes, best_wh
 
-    # If Netflix CDN only gave a small thumbnail (< 700px wide), upgrade using the
-    # EXACT same episode's official full-res still (never main red show poster!).
-    if photo_bytes and (best_wh[0] or 0) < 700:
-        hd_bytes = _tmdb_exact_episode_still(name, season, ep["episode_number"])
-        if hd_bytes and _is_clean_16x9(hd_bytes):
-            hw, hh = _image_size(hd_bytes)
-            if (hw or 0) * (hh or 0) > best_area:
-                _log(f"  [TV] {name}: upgraded small Netflix thumb ({best_wh[0]}x{best_wh[1]}) -> exact ep HD still ({hw}x{hh})")
-                photo_bytes, best_area, best_wh, best_url = hd_bytes, (hw or 0) * (hh or 0), (hw, hh), "tmdb-exact-still"
 
-    if not photo_bytes:
-        _log(f"  [TV] {name}: Netflix episode image download fail / non-16:9")
+def _run_direct_netflix_show(show, state, today):
+    """100% direct official Netflix fetcher: Playwright Chromium -> SSR fallback (NO TMDB needed!)."""
+    name = show["name"]
+    seen = state.setdefault("tv_seen", {})
+    done = state.setdefault("tv_resend", {})
+    resending = bool(show.get("resend") and done.get(name) != show["resend"])
+
+    if not resending and "time" in show and _ist_now().strftime("%H:%M") < show["time"]:
+        _log(f"  [TV] {name}: time {show['time']} IST se pehle hai, wait kar raha hai")
         return 0
-    w, h = best_wh
-    _log(f"  [TV] {name}: selected BEST still {w}x{h} ({len(photo_bytes)//1024}KB) url={best_url[:90]}")
 
-    d = datetime.date.fromisoformat(ep.get("air_date") or today)
-    language = show.get("lang", "Hindi")
-    lines = [
-        "<b>#NewEpisode #Netflix #Notification</b>",
-        "",
-        f"<b>Show Name: {html.escape(name, quote=False)}</b>",
-        f"<b>Season Number: {season:02d}</b>",
-        f"<b>Episode Number: {ep['episode_number']:02d}</b>",
-        f"<b>Episode Title: {html.escape(ep['name'], quote=False)}</b>",
-        f"<b>Release Date: {d.day} {d.strftime('%B %Y')}</b>",
-        f"<b>Language: {html.escape(language, quote=False)}</b>",
-        "",
-        "<b>Show Link:</b>",
-        f"<code>{html.escape(show['link'], quote=False)}</code>",
-    ]
-    if not _send("\n".join(lines), photo_bytes):
-        _log(f"  [TV] FAILED: {name}")
+    eps = _netflix_episodes_playwright(show["link"])
+    if not eps:
+        single = _netflix_latest(show["link"])
+        eps = [single] if single else []
+
+    if not eps:
+        _log(f"  [TV] {name}: direct Netflix fetch empty — next run me retry karega")
         return 0
-    seen[name] = key
-    if show.get("resend"):
+
+    if resending and show.get("send_all_latest"):
+        # Send ALL episodes of the latest season once in exact order (E01..latest)
+        latest_season = max(e["season"] for e in eps)
+        to_send = sorted((e for e in eps if e["season"] == latest_season), key=lambda x: x["episode_number"])
+    elif resending:
+        to_send = [max(eps, key=lambda x: (x["season"], x["episode_number"]))]
+    else:
+        prev = seen.get(name)
+        if prev:
+            to_send = sorted((e for e in eps if [e["season"], e["episode_number"]] > prev), key=lambda x: (x["season"], x["episode_number"]))
+        else:
+            to_send = [max(eps, key=lambda x: (x["season"], x["episode_number"]))]
+
+    if not to_send:
+        top = max(eps, key=lambda x: (x["season"], x["episode_number"]))
+        _log(f"  [TV] {name}: S{top['season']:02d}E{top['episode_number']:02d} already sent")
+        return 0
+
+    sent_count = 0
+    for ep in to_send:
+        season = ep["season"]
+        photo_bytes, _ = _pick_best_netflix_photo(name, ep)
+        if not photo_bytes:
+            _log(f"  [TV] {name}: S{season:02d}E{ep['episode_number']:02d} official Netflix still missing, skipping")
+            continue
+
+        d = datetime.date.fromisoformat(ep.get("air_date") or today)
+        language = show.get("lang", "Hindi")
+        lines = [
+            "<b>#NewEpisode #Netflix #Notification</b>",
+            "",
+            f"<b>Show Name: {html.escape(name, quote=False)}</b>",
+            f"<b>Season Number: {season:02d}</b>",
+            f"<b>Episode Number: {ep['episode_number']:02d}</b>",
+            f"<b>Episode Title: {html.escape(ep['name'], quote=False)}</b>",
+            f"<b>Release Date: {d.day} {d.strftime('%B %Y')}</b>",
+            f"<b>Language: {html.escape(language, quote=False)}</b>",
+            "",
+            "<b>Show Link:</b>",
+            f"<code>{html.escape(show['link'], quote=False)}</code>",
+        ]
+        if _send("\n".join(lines), photo_bytes):
+            seen[name] = [season, ep["episode_number"]]
+            if _save_state_cb:
+                try:
+                    _save_state_cb(state)
+                except Exception:
+                    pass
+            sent_count += 1
+            _log(f"  [TV] SENT (DIRECT NETFLIX): {name} S{season:02d}E{ep['episode_number']:02d}")
+        else:
+            _log(f"  [TV] FAILED: {name} S{season:02d}E{ep['episode_number']:02d}")
+
+    if sent_count > 0 and show.get("resend"):
         done[name] = show["resend"]
-    _log(f"  [TV] SENT (DIRECT NETFLIX): {name} S{season:02d}E{ep['episode_number']:02d}")
-    return 1
+    return sent_count
 
 
 def _clean_amazon_hd_url(url):
