@@ -682,26 +682,35 @@ def _netflix_episodes_playwright(link):
             page = context.new_page()
             page.goto(link, wait_until="domcontentloaded", timeout=35000)
             try:
-                page.wait_for_selector(
-                    '[data-uia="episode-title"], [data-uia="episode-row"], .titleCardList--container',
-                    timeout=15000,
-                )
+                page.wait_for_load_state("networkidle", timeout=12000)
             except Exception:
                 pass
-            # Scroll down gently so lazy-loaded episode thumbnails populate
-            for _ in range(4):
-                page.mouse.wheel(0, 900)
-                page.wait_for_timeout(800)
+            page.wait_for_timeout(2000)
 
-            data = page.evaluate("""() => {
+            # Dismiss cookie/banner overlays or click "Episodes" tab if present
+            for sel in [
+                'button:has-text("Accept")',
+                'button:has-text("Reject")',
+                'button:has-text("Episodes")',
+                'a:has-text("Episodes")',
+            ]:
+                try:
+                    loc = page.locator(sel).first
+                    if loc.is_visible(timeout=800):
+                        loc.click(timeout=1500)
+                        page.wait_for_timeout(1200)
+                except Exception:
+                    pass
+
+            # Scroll down gently so lazy-loaded episode thumbnails populate
+            for _ in range(7):
+                page.mouse.wheel(0, 900)
+                page.wait_for_timeout(700)
+
+            result = page.evaluate("""() => {
                 const bodyText = document.body ? document.body.innerText : "";
                 const seasonNums = [...bodyText.matchAll(/Season\\s+(\\d{1,2})/gi)].map(m => parseInt(m[1], 10));
                 const season = seasonNums.length ? Math.max(...seasonNums) : 1;
-
-                // Try standard Netflix titleCard episode rows
-                const cards = [...document.querySelectorAll('[data-uia="episode-row"], .titleCardList--container, .episode-item, li')];
-                const out = [];
-                const seen = new Set();
 
                 function bestImg(el) {
                     const imgs = [...el.querySelectorAll('img')];
@@ -729,28 +738,89 @@ def _netflix_episodes_playwright(link):
                     return best;
                 }
 
+                const out = [];
+                const seen = new Set();
+
+                // Method A: match standard episode containers
+                const cards = [...document.querySelectorAll(
+                    '[data-uia*="episode"], .titleCardList--container, .episode-item, li, article'
+                )];
                 for (const card of cards) {
-                    const titleEl = card.querySelector('[data-uia="episode-title"], .titleCard-title_text, h3, h4');
-                    const txt = ((titleEl ? titleEl.innerText : "") || card.innerText || "").trim();
-                    const m = txt.match(/^(\\d{1,3})\\.\\s*([^\\n]{2,200})/);
-                    if (!m) continue;
-                    const epNo = parseInt(m[1], 10);
-                    const title = m[2].trim();
-                    if (seen.has(epNo)) continue;
+                    const txt = (card.innerText || "").trim();
+                    if (!txt || txt.length > 1500) continue;
+                    const lines = txt.split(/\\n+/).map(s => s.trim()).filter(Boolean);
+                    let epNo = 0, title = "";
+                    for (const ln of lines) {
+                        let m = ln.match(/^(\\d{1,3})\\.\\s*(.{2,180})$/);
+                        if (m) { epNo = parseInt(m[1], 10); title = m[2].trim(); break; }
+                        m = ln.match(/^Episode\\s+(\\d{1,3})(?:\\s*[:\\-–]\\s*(.{2,180}))?$/i);
+                        if (m) { epNo = parseInt(m[1], 10); title = (m[2] || "").trim(); break; }
+                    }
+                    if (!epNo || !title || seen.has(epNo)) continue;
                     const img = bestImg(card);
                     if (!img) continue;
                     seen.add(epNo);
                     out.push({ season, episode_number: epNo, name: title, image: img });
                 }
-                return out;
+
+                // Method B: walk upward from every nflxso.net <img> to find numbered episode cards
+                if (!out.length) {
+                    const allImgs = [...document.querySelectorAll('img')];
+                    for (const img of allImgs) {
+                        const src = img.currentSrc || img.getAttribute('src') || "";
+                        if (!src.includes('nflxso.net/') || /logo|avatar|icon|rating/i.test(src)) continue;
+                        let p = img.parentElement;
+                        for (let d = 0; d < 5 && p; d++) {
+                            const t = (p.innerText || "").trim();
+                            if (t && t.length < 1200) {
+                                const m = t.match(/(?:^|\\n)(\\d{1,3})\\s*\\.\\s*([^\\n]{2,180})/);
+                                if (m) {
+                                    const epNo = parseInt(m[1], 10);
+                                    if (epNo > 0 && epNo < 200 && !seen.has(epNo)) {
+                                        seen.add(epNo);
+                                        out.push({ season, episode_number: epNo, name: m[2].trim(), image: src });
+                                    }
+                                    break;
+                                }
+                            }
+                            p = p.parentElement;
+                        }
+                    }
+                }
+
+                const uias = [...new Set([...document.querySelectorAll('[data-uia]')].map(e => e.getAttribute('data-uia')))].slice(0, 20);
+                const sampleImgs = [...document.querySelectorAll('img')]
+                    .map(i => i.currentSrc || i.getAttribute('src') || '')
+                    .filter(u => u.includes('nflxso.net/'))
+                    .slice(0, 6);
+                return {
+                    eps: out,
+                    diag: {
+                        url: location.href,
+                        title: document.title,
+                        img_cnt: sampleImgs.length,
+                        uias,
+                        text: bodyText.replace(/\\s+/g, ' ').slice(0, 320),
+                    },
+                };
             }""")
+            rendered_html = page.content()
             browser.close()
 
+        data = (result or {}).get("eps") or []
         if data:
             eps = sorted(data, key=lambda x: (x["season"], x["episode_number"]))
             _log(f"  [TV] Playwright extracted {len(eps)} OFFICIAL Netflix episode(s) (latest: S{eps[-1]['season']:02d}E{eps[-1]['episode_number']:02d})")
             return eps
-        _log("  [TV] Playwright loaded page but found 0 episode cards")
+
+        # Fallback: parse rendered DOM HTML through LD-JSON / reactContext / DOM parsers
+        ep_fallback = _netflix_latest_from_ld(rendered_html) or _netflix_latest_from_json(rendered_html) or _netflix_latest_from_dom(rendered_html)
+        if ep_fallback:
+            _log(f"  [TV] Playwright rendered HTML fallback matched S{ep_fallback['season']:02d}E{ep_fallback['episode_number']:02d}")
+            return [ep_fallback]
+
+        diag = (result or {}).get("diag") or {}
+        _log(f"  [TV] Playwright 0 cards | url={diag.get('url')} | title={diag.get('title')} | imgs={diag.get('img_cnt')} | uias={diag.get('uias')} | text={diag.get('text')}")
         return []
     except Exception as e:
         _log(f"  [TV] Playwright err: {type(e).__name__}: {e}")
