@@ -15,7 +15,7 @@ import html
 import struct
 import datetime
 import requests
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 BOT_TOKEN    = os.environ.get("TG_BOT_TOKEN") or os.environ.get("BOT_TOKEN", "")
 CHANNEL_ID   = os.environ.get("TG_CHAT_ID")   or os.environ.get("CHANNEL_ID", "")
@@ -889,9 +889,10 @@ def _maybe_send_netflix_hero(show, state, today):
         if not hero_url:
             _log(f"  [HERO] {name}: hero banner URL nahi mila")
             return 0
-        # Deduplicate using stable asset path (ignore rotating query params)
-        hero_key = hero_url.split("?")[0]
-        if hero_seen.get(name) == hero_key:
+        # Deduplicate using stable asset path only (ignore rotating occ-0-XXXX CDN host & query params)
+        hero_key = urlparse(hero_url).path
+        prev_key = urlparse(hero_seen.get(name) or "").path
+        if prev_key and prev_key == hero_key:
             _log(f"  [HERO] {name}: same hero banner already sent")
             return 0
         img_bytes = _fetch_image(hero_url)
