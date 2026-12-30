@@ -974,7 +974,7 @@ def _run_direct_netflix_show(show, state, today):
         _log(f"  [TV] {name}: time {show['time']} IST se pehle hai, wait kar raha hai")
         return sent_hero
 
-    eps = _netflix_episodes_playwright(show["link"])
+    eps = _netflix_episodes_playwright(show["link"]) if show.get("use_playwright") else []
     if not eps:
         single = _netflix_latest(show["link"])
         eps = [single] if single else []
