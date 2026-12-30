@@ -48,6 +48,12 @@ TV_SHOWS = [
      "send_hero": True,        # Auto-send official Netflix Hero Banner whenever it is new/updated
      "send_all_latest": True,  # Sends ALL episodes of the latest season once when resend changes
      "resend": "12"},          # latest season dobara bhejna ho toh number badhao
+    {"name": "India's Got Latent", "platform": "netflix",
+     "link": "https://www.netflix.com/in/title/82988663",
+     "lang": "Hindi",
+     "netflix_page": True,
+     "send_all_latest": True,  # Sends ALL episodes of the latest season once when resend changes
+     "resend": "1"},
     # "from" = is date se pehle ke episodes nahi aayenge
     {"name": "Lock Upp", "platform": "netflix", "from": "2027-01-01"},
     {"name": "Alliance", "platform": "prime", "from": "2027-01-01"},
@@ -848,7 +854,7 @@ def _pick_best_netflix_photo(name, ep):
         if photo_bytes is None or area > best_area:
             photo_bytes, best_area, best_wh, best_url = b, area, (w, h), url_cand
     if photo_bytes:
-        _log(f"  [TV] {name}: selected BEST official still {best_wh[0]}x{best_wh[1]} ({len(photo_bytes)//1024}KB) url={best_url[:80]}")
+        _log(f"  [TV] {name}: selected BEST still {best_wh[0]}x{best_wh[1]} ({len(photo_bytes)//1024}KB) url={best_url[:80]}")
     return photo_bytes, best_wh
 
 
@@ -920,15 +926,22 @@ def _maybe_send_netflix_hero(show, state, today):
     return 0
 
 
+def _norm_show_title(s):
+    """Normalize quotes/punctuation for reliable TMDB title matching (e.g. India's vs India’s)."""
+    s = (s or "").lower().replace("\u2019", "'").replace("\u2018", "'")
+    return re.sub(r"[^a-z0-9]+", " ", s).strip()
+
+
 def _tmdb_latest_season_episodes(show_name, today):
     """Fetch ALL aired episodes of the latest season using TMDB Full-HD stills + MetaHub (keyless, zero-limit) backup."""
     if not TMDB_API_KEY:
         return []
     try:
         results = _tmdb_get("/search/tv", query=show_name).get("results") or []
-        want = show_name.lower()
-        found = [x for x in results if x.get("name", "").lower() == want]
+        want = _norm_show_title(show_name)
+        found = [x for x in results if _norm_show_title(x.get("name", "")) == want]
         if not found:
+            _log(f"  [TV] {show_name}: TMDB exact match nahi mila (results={len(results)})")
             return []
         match = max(found, key=lambda x: (x.get("original_language") == "hi", x.get("first_air_date") or ""))
         info = _tmdb_get(f"/tv/{match['id']}")
@@ -973,7 +986,7 @@ def _tmdb_latest_season_episodes(show_name, today):
 
 
 def _run_direct_netflix_show(show, state, today):
-    """Official Netflix Hero Banner + Playwright episode check -> TMDB Full-HD still_path fallback."""
+    """Official Netflix Hero Banner + Playwright episode check -> TMDB Full-HD + MetaHub fallback."""
     name = show["name"]
     seen = state.setdefault("tv_seen", {})
     done = state.setdefault("tv_resend", {})
@@ -991,7 +1004,7 @@ def _run_direct_netflix_show(show, state, today):
         single = _netflix_latest(show["link"])
         eps = [single] if single else []
     if not eps:
-        # Netflix logged-out US page omits the Episodes tab completely — fall back cleanly to TMDB Full-HD stills
+        # Netflix logged-out US page omits the Episodes tab completely — fall back cleanly to TMDB + MetaHub stills
         eps = _tmdb_latest_season_episodes(name, today)
 
     if not eps:
@@ -1047,7 +1060,8 @@ def _run_direct_netflix_show(show, state, today):
                 except Exception:
                     pass
             sent_count += 1
-            _log(f"  [TV] SENT (DIRECT NETFLIX): {name} S{season:02d}E{ep['episode_number']:02d}")
+            src_tag = ep.get("source") or "direct-netflix"
+            _log(f"  [TV] SENT ({src_tag}): {name} S{season:02d}E{ep['episode_number']:02d}")
         else:
             _log(f"  [TV] FAILED: {name} S{season:02d}E{ep['episode_number']:02d}")
 
