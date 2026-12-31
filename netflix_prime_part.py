@@ -44,8 +44,8 @@ TV_SHOWS = [
      "link": "https://www.netflix.com/in/title/81737430",
      "lang": "Hindi",
      "time": "20:00",  # IST: is se pehle message nahi jayega
-     "netflix_page": True,     # Real Playwright Chromium -> DIRECT official Netflix episode still & title
-     "send_hero": True,        # Auto-send official Netflix Hero Banner whenever it is new/updated
+     "netflix_page": True,     # Direct check / TMDB Full-HD + MetaHub backup
+     "send_hero": False,       # OFF permanently to stop Hero Banner spam
      "send_all_latest": True,  # Sends ALL episodes of the latest season once when resend changes
      "resend": "12"},          # latest season dobara bhejna ho toh number badhao
     {"name": "India's Got Latent", "platform": "netflix",
@@ -54,9 +54,9 @@ TV_SHOWS = [
      "netflix_page": True,
      "send_all_latest": True,  # Sends ALL episodes of the latest season once when resend changes
      "resend": "2"},
-    # "from" = is date se pehle ke episodes nahi aayenge
-    {"name": "Lock Upp", "platform": "netflix", "from": "2027-01-01"},
-    {"name": "Alliance", "platform": "prime", "from": "2027-01-01"},
+    # No "from" -> sends 1 latest episode of previous season once, then auto-catches new season!
+    {"name": "Lock Upp", "platform": "netflix", "lang": "Hindi", "only_hi": True},
+    {"name": "Alliance", "platform": "prime", "lang": "Hindi", "only_hi": True},
 ]
 
 LOOKBACK_DAYS = 90
@@ -889,10 +889,16 @@ def _maybe_send_netflix_hero(show, state, today):
         if not hero_url:
             _log(f"  [HERO] {name}: hero banner URL nahi mila")
             return 0
-        # Deduplicate using stable asset path only (ignore rotating occ-0-XXXX CDN host & query params)
+        # Deduplicate using stable asset path list (ignores rotating occ-0-XXXX hosts, query params & A/B banners)
         hero_key = urlparse(hero_url).path
-        prev_key = urlparse(hero_seen.get(name) or "").path
-        if prev_key and prev_key == hero_key:
+        prev_val = hero_seen.get(name)
+        if isinstance(prev_val, list):
+            seen_paths = {urlparse(x).path for x in prev_val if x}
+        elif isinstance(prev_val, str) and prev_val:
+            seen_paths = {urlparse(prev_val).path}
+        else:
+            seen_paths = set()
+        if hero_key in seen_paths:
             _log(f"  [HERO] {name}: same hero banner already sent")
             return 0
         img_bytes = _fetch_image(hero_url)
@@ -913,7 +919,8 @@ def _maybe_send_netflix_hero(show, state, today):
             f"<code>{html.escape(show['link'], quote=False)}</code>",
         ]
         if _send("\n".join(lines), img_bytes):
-            hero_seen[name] = hero_key
+            seen_paths.add(hero_key)
+            hero_seen[name] = sorted(seen_paths)[-20:]
             if _save_state_cb:
                 try:
                     _save_state_cb(state)
@@ -1338,7 +1345,7 @@ def _run_shows(state):
             # ek naam ke kai show hon toh Hindi wala aur sabse naya lo
             match = max(found, key=lambda x: (x.get("original_language") == "hi",
                                               x.get("first_air_date") or ""), default=None)
-            if match and "from" in show and match.get("original_language") != "hi":
+            if match and (show.get("only_hi") or "from" in show) and match.get("original_language") != "hi":
                 match = None
             if not match:
                 _log(f"  [TV] {name}: TMDB pe nahi mila (naam check karo)")
@@ -1455,6 +1462,11 @@ def _run_shows(state):
                 _log(f"  [TV] FAILED: {name}")
                 break
             seen[name] = [season, ep["episode_number"]]
+            if _save_state_cb:
+                try:
+                    _save_state_cb(state)
+                except Exception:
+                    pass
             sent += 1
             if show.get("resend"):
                 done[name] = show["resend"]
